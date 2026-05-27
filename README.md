@@ -1,0 +1,161 @@
+# Markdown Reader
+
+一款专为 macOS 设计的本地 Markdown 阅读与编辑器，提供极致的 Markdown 渲染体验，特别是表格展示效果。
+
+## ✨ 功能特性
+
+- **Markdown 编辑**：基于 CodeMirror 的代码编辑器，支持语法高亮、行号、自动换行
+- **实时预览**：实时渲染 Markdown 内容，支持 GitHub Flavored Markdown (GFM)
+- **表格渲染优化**：圆角边框、斑马纹行背景、表头吸顶、hover 高亮效果
+- **三种视图模式**：编辑模式、分屏模式、预览模式，一键切换
+- **文件操作**：新建、打开、保存、导出 HTML
+- **拖拽打开**：直接拖拽 `.md` 文件到窗口即可打开
+- **最近文件**：自动记录最近打开的文件，快速切换
+- **目录导航**：自动提取文档标题生成大纲，点击快速跳转
+- **代码高亮**：支持多种编程语言语法着色
+- **数学公式**：支持 LaTeX 数学公式渲染（KaTeX）
+- **深色主题**：采用 Catppuccin Mocha 配色方案
+
+## 🛠️ 技术栈
+
+- **前端框架**: React 18 + TypeScript
+- **构建工具**: Vite 6
+- **样式框架**: Tailwind CSS 3
+- **状态管理**: Zustand
+- **编辑器**: @uiw/react-codemirror
+- **Markdown 解析**: react-markdown + remark-gfm
+- **代码高亮**: rehype-highlight
+- **数学公式**: rehype-katex + remark-math
+- **图标库**: lucide-react
+
+## 📦 安装与运行
+
+### 前置要求
+
+- Node.js >= 18.0.0
+- npm >= 9.0.0
+
+### 安装依赖
+
+```bash
+npm install
+```
+
+### 开发模式
+
+```bash
+npm run dev
+```
+
+访问 http://localhost:5173/ 即可使用。
+
+### 生产构建
+
+```bash
+npm run build
+```
+
+构建产物将输出到 `dist` 目录。
+
+### 预览构建结果
+
+```bash
+npm run preview
+```
+
+### Docker Compose 部署
+
+**前置要求**：
+- Docker >= 20.10
+- Docker Compose >= 2.0
+
+**启动服务**：
+
+```bash
+docker-compose up -d
+```
+
+服务将在 http://localhost:8080/ 运行。
+
+**停止服务**：
+
+```bash
+docker-compose down
+```
+
+**重新构建镜像**：
+
+```bash
+docker-compose up -d --build
+```
+
+## 🚀 使用说明
+
+### 基本操作
+
+1. **打开文件**：点击工具栏的「打开文件」按钮，或直接拖拽 `.md` 文件到窗口
+2. **编辑内容**：在左侧编辑区输入 Markdown 内容，右侧实时预览渲染效果
+3. **保存文件**：点击工具栏的「保存文件」按钮，未保存的修改会显示红点标记
+4. **视图切换**：点击工具栏的「编辑」「分屏」「预览」按钮切换视图模式
+5. **目录导航**：点击工具栏的「目录」按钮展开目录面板，点击标题快速跳转
+
+### 快捷键提示
+
+- **Cmd/Ctrl + S**: 保存文件
+- **Cmd/Ctrl + N**: 新建文件
+- **Cmd/Ctrl + O**: 打开文件
+
+### 支持的 Markdown 语法
+
+- **标题**: `# 一级标题` 到 `###### 六级标题`
+- **加粗**: `**粗体文本**`
+- **斜体**: `*斜体文本*`
+- **删除线**: `~~删除文本~~`
+- **链接**: `[链接文本](URL)`
+- **图片**: `![图片描述](图片URL)`
+- **代码**: `` `行内代码` `` 或 ```代码块```
+- **表格**: 标准 Markdown 表格语法
+- **列表**: 有序列表和无序列表
+- **引用**: `> 引用文本`
+- **分割线**: `---`
+- **任务列表**: `- [x] 已完成` `- [ ] 未完成`
+- **数学公式**: `$E=mc^2$`（行内）或 `$$E=mc^2$$`（块级）
+
+## 📁 项目结构
+
+```
+src/
+├── components/          # 组件目录
+│   ├── Editor.tsx       # Markdown 编辑器组件
+│   ├── Preview.tsx      # 预览组件
+│   ├── Toolbar.tsx      # 工具栏组件
+│   ├── Sidebar.tsx      # 侧栏组件（最近文件）
+│   └── TocNav.tsx       # 目录导航组件
+├── store/               # 状态管理
+│   └── useStore.ts      # Zustand store
+├── pages/               # 页面目录
+│   └── Home.tsx         # 主页面
+├── App.tsx              # 应用入口
+├── main.tsx             # React 入口
+└── index.css            # 全局样式
+```
+
+## 📝 配置说明
+
+### 主题颜色
+
+应用使用 Catppuccin Mocha 配色方案：
+
+- 背景色: `#1e1e2e`
+- 前景色: `#cdd6f4`
+- 强调色: `#a6e3a1`（绿色）
+- 边框色: `#313244`
+
+### 字体
+
+- **编辑区**: JetBrains Mono（等宽字体）
+- **预览区**: Noto Serif SC（中文衬线字体）
+
+## 📄 License
+
+MIT

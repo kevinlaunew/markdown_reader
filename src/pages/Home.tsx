@@ -1,0 +1,60 @@
+import { useCallback, useState } from 'react'
+import { useStore } from '@/store/useStore'
+import Toolbar from '@/components/Toolbar'
+import Sidebar from '@/components/Sidebar'
+import Editor from '@/components/Editor'
+import Preview, { TocItem } from '@/components/Preview'
+import TocNav from '@/components/TocNav'
+
+export default function Home() {
+  const { viewMode, sidebarOpen, content, openFile } = useStore()
+  const [tocItems, setTocItems] = useState<TocItem[]>([])
+
+  const handleTocUpdate = useCallback((items: TocItem[]) => {
+    setTocItems(items)
+  }, [])
+
+  const handleDrop = useCallback(async (e: React.DragEvent) => {
+    e.preventDefault()
+    const files = Array.from(e.dataTransfer.files)
+    const mdFile = files.find((f) => f.name.endsWith('.md') || f.name.endsWith('.markdown'))
+    if (mdFile) {
+      const text = await mdFile.text()
+      openFile(mdFile.name, text, null)
+    }
+  }, [openFile])
+
+  const handleDragOver = useCallback((e: React.DragEvent) => {
+    e.preventDefault()
+  }, [])
+
+  return (
+    <div
+      className="h-screen w-screen flex flex-col bg-[#1e1e2e] text-[#cdd6f4] overflow-hidden"
+      onDrop={handleDrop}
+      onDragOver={handleDragOver}
+    >
+      <Toolbar />
+
+      <div className="flex-1 flex overflow-hidden">
+        <Sidebar />
+
+        <div className="flex-1 flex overflow-hidden">
+          {viewMode !== 'preview' && (
+            <div className={`${viewMode === 'split' ? 'w-1/2' : 'w-full'} border-r border-[#313244] overflow-hidden`}>
+              <Editor />
+            </div>
+          )}
+
+          {viewMode !== 'edit' && (
+            <div className={`${viewMode === 'split' ? 'w-1/2' : 'w-full'} overflow-auto`}>
+              <Preview onTocUpdate={handleTocUpdate} />
+            </div>
+          )}
+        </div>
+
+        <TocNav items={tocItems} />
+      </div>
+    </div>
+  )
+}
