@@ -1,6 +1,6 @@
 import { useCallback } from 'react'
 import {
-  FilePlus, FolderOpen, Save, Download,
+  FilePlus, FolderOpen, FolderTree, Save, Download,
   PanelLeft, Columns2, Eye, List, BookOpen,
 } from 'lucide-react'
 import { useStore, ViewMode } from '@/store/useStore'
@@ -13,7 +13,7 @@ const viewModes: { mode: ViewMode; icon: typeof Columns2; label: string }[] = [
 
 export default function Toolbar() {
   const { viewMode, setViewMode, sidebarOpen, toggleSidebar, tocOpen, toggleToc } = useStore()
-  const { fileName, content, fileHandle, isDirty, setContent, setFileName, setFileHandle, setDirty, openFile, newFile } = useStore()
+  const { fileName, content, fileHandle, isDirty, setFileName, setFileHandle, setDirty, openFile, newFile, openFolder } = useStore()
 
   const handleOpen = useCallback(async () => {
     try {
@@ -29,6 +29,14 @@ export default function Toolbar() {
       openFile(file.name, text, handle)
     } catch { /* cancelled */ }
   }, [openFile])
+
+  const handleOpenFolder = useCallback(async () => {
+    try {
+      const handle = await window.showDirectoryPicker({ id: 'markdown-reader-folder', mode: 'read' })
+      openFolder(handle)
+      if (!sidebarOpen) toggleSidebar()
+    } catch { /* cancelled */ }
+  }, [openFolder, sidebarOpen, toggleSidebar])
 
   const handleSave = useCallback(async () => {
     try {
@@ -89,6 +97,9 @@ blockquote{border-left:4px solid #a6e3a1;margin:1em 0;padding:0.5em 1em;color:#6
       </button>
       <button onClick={handleOpen} className="toolbar-btn" title="打开文件">
         <FolderOpen size={18} />
+      </button>
+      <button onClick={handleOpenFolder} className="toolbar-btn" title="打开文件夹（md 里的相对图片要这样才能显示）">
+        <FolderTree size={18} />
       </button>
       <button onClick={handleSave} className="toolbar-btn" title="保存文件">
         <Save size={18} />

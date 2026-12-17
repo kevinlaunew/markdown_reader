@@ -1,11 +1,49 @@
-import { FileText, Clock, Trash2, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import {
+  FileText, Clock, PanelLeftClose, FolderTree, RefreshCw, X, Loader2,
+} from 'lucide-react'
 import { useStore, RecentFile } from '@/store/useStore'
+import { listMarkdownFiles, indentLevel, type FolderDoc } from '@/lib/folder'
 
 export default function Sidebar() {
-  const { sidebarOpen, toggleSidebar, recentFiles, openFile } = useStore()
+  const {
+    sidebarOpen, toggleSidebar, recentFiles, openFile,
+    rootHandle, rootName, relPath, openFromFolder, closeFolder, setFileHandle,
+  } = useStore()
+
+  const [folderDocs, setFolderDocs] = useState<FolderDoc[]>([])
+  const [listLoading, setListLoading] = useState(false)
+  const [listError, setListError] = useState('')
+
+  const refreshFolder = useCallback(async () => {
+    if (!rootHandle) {
+      setFolderDocs([])
+      return
+    }
+    setListLoading(true)
+    setListError('')
+    try {
+      setFolderDocs(await listMarkdownFiles(rootHandle))
+    } catch (error) {
+      setListError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setListLoading(false)
+    }
+  }, [rootHandle])
+
+  useEffect(() => {
+    refreshFolder()
+  }, [refreshFolder])
 
   const handleOpenRecent = (file: RecentFile) => {
     openFile(file.name, file.content, null)
+  }
+
+  const handleOpenDoc = async (doc: FolderDoc) => {
+    if (!rootHandle) return
+    const text = await (await doc.handle.getFile()).text()
+    openFromFolder(rootHandle, doc.path, text)
+    setFileHandle(doc.handle)
   }
 
   const formatTime = (ts: number) => {
@@ -23,17 +61,69 @@ export default function Sidebar() {
   return (
     <div className={`sidebar ${sidebarOpen ? 'open' : 'closed'}`}>
       <div className="sidebar-header">
-        <span className="text-xs font-semibold text-[#6c7086] uppercase tracking-wider">最近文件</span>
+        <span className="text-xs font-semibold text-[#6c7086] uppercase tracking-wider">
+          {rootName ? '文件夹' : '最近文件'}
+        </span>
         <button onClick={toggleSidebar} className="sidebar-icon-btn" title="关闭侧栏">
           <PanelLeftClose size={16} />
         </button>
       </div>
 
       <div className="sidebar-content">
-        {recentFiles.length === 0 ? (
-          <div className="text-center text-[#6c7086] text-xs py-8">
-            暂无最近文件
+        {rootName && (
+          <div className="mb-2">
+            <div className="folder-bar">
+              <FolderTree size={13} className="shrink-0 text-[#f9e2af]" />
+              <span className="flex-1 min-w-0 truncate text-[11px] text-[#a6adc8]" title={rootName}>
+                {rootName}
+              </span>
+              <button className="sidebar-icon-btn" onClick={refreshFolder} title="重新扫描">
+                <RefreshCw size={12} className={listLoading ? 'animate-spin' : ''} />
+              </button>
+              <button className="sidebar-icon-btn" onClick={closeFolder} title="关闭文件夹">
+                <X size={12} />
+              </button>
+            </div>
+
+            {listError && <div className="px-2 py-1 text-[10px] text-[#f38ba8]">{listError}</div>}
+
+            {!listError && listLoading && folderDocs.length === 0 && (
+              <div className="flex items-center gap-1 px-2 py-2 text-[11px] text-[#6c7086]">
+                <Loader2 size={12} className="animate-spin" />
+                正在扫描…
+              </div>
+            )}
+
+            {!listError && !listLoading && folderDocs.length === 0 && (
+              <div className="px-2 py-2 text-[11px] text-[#6c7086]">这个文件夹下没有 .md 文件</div>
+            )}
+
+            {folderDocs.map((doc) => {
+              const active = doc.path === relPath
+              return (
+                <button
+                  key={doc.path}
+                  onClick={() => handleOpenDoc(doc)}
+                  className={`sidebar-file-item ${active ? 'active' : ''}`}
+                  style={{ paddingLeft: 8 + indentLevel(doc.path) * 12 }}
+                  title={doc.path}
+                >
+                  <FileText size={13} className="shrink-0 text-[#89b4fa]" />
+                  <span className="truncate text-[12px] text-[#cdd6f4]">{doc.name}</span>
+                </button>
+              )
+            })}
           </div>
+        )}
+
+        {rootName && (
+          <div className="px-2 pb-1 pt-2 text-[10px] uppercase tracking-wider text-[#585b70]">
+            最近文件
+          </div>
+        )}
+
+        {recentFiles.length === 0 ? (
+          <div className="text-center text-[#6c7086] text-xs py-6">暂无最近文件</div>
         ) : (
           recentFiles.map((file) => (
             <button

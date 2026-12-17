@@ -5,6 +5,8 @@ import remarkMath from 'remark-math'
 import rehypeHighlight from 'rehype-highlight'
 import rehypeKatex from 'rehype-katex'
 import { useStore } from '@/store/useStore'
+import MermaidBlock from '@/components/MermaidBlock'
+import MarkdownImage from '@/components/MarkdownImage'
 
 export interface TocItem {
   id: string
@@ -80,6 +82,22 @@ export default function Preview({ onTocUpdate }: PreviewProps) {
       <div className="table-wrapper">
         <table {...props}>{children}</table>
       </div>
+    ),
+    pre: ({ children, node: _node, ...props }: React.HTMLAttributes<HTMLPreElement> & { node?: unknown }) => {
+      void _node // 只是从 props 里摘掉，避免 node 被 spread 到 DOM 上
+      const child = (Array.isArray(children) ? children[0] : children) as
+        | React.ReactElement<{ className?: string; children?: React.ReactNode }>
+        | undefined
+      const className = child?.props?.className || ''
+      // ```mermaid 代码块：在 pre 这一层拦下来，否则 MermaidBlock 会嵌进 <pre> 里
+      if (/\blanguage-mermaid\b/.test(className)) {
+        const source = extractText(child?.props?.children).replace(/\n$/, '')
+        return <MermaidBlock code={source} />
+      }
+      return <pre {...props}>{children}</pre>
+    },
+    img: ({ src, alt, title }: React.ImgHTMLAttributes<HTMLImageElement>) => (
+      <MarkdownImage src={typeof src === 'string' ? src : undefined} alt={alt} title={title} />
     ),
     a: ({ href, children, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => (
       <a href={href} target="_blank" rel="noopener noreferrer" {...props}>{children}</a>

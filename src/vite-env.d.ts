@@ -3,6 +3,7 @@
 interface Window {
   showOpenFilePicker(options?: OpenFilePickerOptions): Promise<FileSystemFileHandle[]>
   showSaveFilePicker(options?: SaveFilePickerOptions): Promise<FileSystemFileHandle>
+  showDirectoryPicker(options?: DirectoryPickerOptions): Promise<FileSystemDirectoryHandle>
 }
 
 interface OpenFilePickerOptions {
@@ -15,17 +16,13 @@ interface SaveFilePickerOptions {
   types?: FilePickerAcceptType[]
 }
 
+interface DirectoryPickerOptions {
+  id?: string
+  mode?: 'read' | 'readwrite'
+  startIn?: string
+}
+
 interface FilePickerAcceptType {
   description?: string
   accept: Record<string, string[]>
-}
-
-interface FileSystemFileHandle {
-  getFile(): Promise<File>
-  createWritable(): Promise<FileSystemWritableFileStream>
-}
-
-interface FileSystemWritableFileStream extends WritableStream {
-  write(data: string | BufferSource | Blob): Promise<void>
-  close(): Promise<void>
 }

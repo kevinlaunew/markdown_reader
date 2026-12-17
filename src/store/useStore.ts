@@ -15,6 +15,11 @@ interface AppState {
   fileHandle: FileSystemFileHandle | null
   isDirty: boolean
 
+  // 资源根目录：只有「打开文件夹」才有，用来解析 md 里的相对图片
+  rootHandle: FileSystemDirectoryHandle | null
+  rootName: string | null
+  relPath: string | null
+
   // 视图状态
   viewMode: ViewMode
   sidebarOpen: boolean
@@ -33,6 +38,9 @@ interface AppState {
   toggleToc: () => void
   addRecentFile: (name: string, content: string) => void
   openFile: (name: string, content: string, handle: FileSystemFileHandle | null) => void
+  openFolder: (handle: FileSystemDirectoryHandle) => void
+  openFromFolder: (handle: FileSystemDirectoryHandle, relPath: string, content: string) => void
+  closeFolder: () => void
   newFile: () => void
 }
 
@@ -58,6 +66,9 @@ export const useStore = create<AppState>((set, get) => ({
   content: '',
   fileHandle: null,
   isDirty: false,
+  rootHandle: null,
+  rootName: null,
+  relPath: null,
   viewMode: 'split',
   sidebarOpen: true,
   tocOpen: false,
@@ -85,9 +96,27 @@ export const useStore = create<AppState>((set, get) => ({
       content,
       fileHandle: handle,
       isDirty: false,
+      relPath: null,
     })
     get().addRecentFile(name, content)
   },
+
+  openFolder: (handle) => set({ rootHandle: handle, rootName: handle.name }),
+
+  openFromFolder: (handle, relPath, content) => {
+    set({
+      rootHandle: handle,
+      rootName: handle.name,
+      relPath,
+      fileName: relPath,
+      content,
+      fileHandle: null,
+      isDirty: false,
+    })
+    get().addRecentFile(relPath, content)
+  },
+
+  closeFolder: () => set({ rootHandle: null, rootName: null, relPath: null }),
 
   newFile: () => {
     set({
@@ -95,6 +124,7 @@ export const useStore = create<AppState>((set, get) => ({
       content: '',
       fileHandle: null,
       isDirty: false,
+      relPath: null,
     })
   },
 }))

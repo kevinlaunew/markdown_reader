@@ -7,7 +7,7 @@ import Preview, { TocItem } from '@/components/Preview'
 import TocNav from '@/components/TocNav'
 
 export default function Home() {
-  const { viewMode, sidebarOpen, content, openFile } = useStore()
+  const { viewMode, openFile } = useStore()
   const [tocItems, setTocItems] = useState<TocItem[]>([])
 
   const handleTocUpdate = useCallback((items: TocItem[]) => {

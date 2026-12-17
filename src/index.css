@@ -241,8 +241,122 @@
   @apply text-[#cdd6f4];
 }
 
-/* 代码高亮主题适配 */
-.hljs {
+/* ========== Mermaid 流程图 ========== */
+.mermaid-block {
+  @apply relative my-5 rounded-xl border border-[#313244] bg-[#181825] overflow-hidden;
+}
+
+.mermaid-canvas {
+  @apply overflow-x-auto px-4 py-3;
+}
+
+.mermaid-canvas svg {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  height: auto;
+}
+
+.mermaid-toolbar {
+  @apply absolute top-1.5 right-1.5 z-10 opacity-0 transition-opacity duration-150;
+}
+
+.mermaid-block:hover .mermaid-toolbar {
+  @apply opacity-100;
+}
+
+.mermaid-btn {
+  @apply flex items-center justify-center gap-1 w-7 h-7 rounded-md bg-[#313244]/90 text-[#a6adc8] hover:text-[#cdd6f4] hover:bg-[#45475a] text-[11px] transition-all duration-150;
+}
+
+.mermaid-block-loading {
+  @apply px-4 py-6 text-center text-xs text-[#6c7086];
+}
+
+.mermaid-block-error {
+  @apply border-[#f38ba8]/40;
+}
+
+.mermaid-error-head {
+  @apply px-4 py-2 text-xs text-[#f38ba8] bg-[#f38ba8]/5 border-b border-[#f38ba8]/20;
+}
+
+.mermaid-block-error pre {
+  @apply my-0 rounded-none border-0 bg-[#11111b];
+}
+
+.mermaid-error-msg {
+  @apply px-4 py-2 text-[11px] leading-relaxed text-[#6c7086] break-words;
+}
+
+.mermaid-overlay {
+  @apply fixed inset-0 z-50 flex flex-col bg-[#11111b]/95 backdrop-blur-sm;
+}
+
+.mermaid-overlay-bar {
+  @apply flex items-center justify-end gap-1 px-4 py-2 border-b border-[#313244];
+}
+
+.mermaid-zoom-label {
+  @apply w-12 text-center text-xs text-[#a6adc8];
+}
+
+.mermaid-overlay-stage {
+  @apply flex-1 overflow-hidden flex items-center justify-center cursor-grab active:cursor-grabbing;
+}
+
+.mermaid-zoomed {
+  @apply w-full h-full flex items-center justify-center;
+  transform-origin: center center;
+}
+
+.mermaid-zoomed svg {
+  width: auto !important;
+  height: auto !important;
+  max-width: 90vw !important;
+  max-height: 80vh !important;
+  display: block;
+}
+
+/* ========== 本地图片 ========== */
+.preview-container img.md-image {
+  @apply max-w-full rounded-lg my-4 shadow-lg;
+}
+
+.md-image-placeholder {
+  @apply flex items-start gap-3 my-4 px-4 py-3 rounded-lg border border-dashed border-[#45475a] bg-[#181825] text-[#a6adc8];
+}
+
+.md-image-placeholder-title {
+  @apply text-xs font-medium text-[#cdd6f4];
+}
+
+.md-image-placeholder-path {
+  @apply mt-1 font-mono text-[11px] text-[#89b4fa] break-all;
+}
+
+.md-image-placeholder-hint {
+  @apply mt-1 text-[11px] text-[#6c7086] leading-relaxed;
+}
+
+.md-image-placeholder-btn {
+  @apply shrink-0 flex items-center gap-1 px-2 py-1 rounded-md bg-[#313244] text-[11px] text-[#cdd6f4] hover:bg-[#45475a] transition-all duration-150;
+}
+
+.md-image-loading {
+  @apply text-xs text-[#6c7086];
+}
+
+/* ========== 侧栏文件夹 ========== */
+.folder-bar {
+  @apply flex items-center gap-1 px-2 py-1.5 rounded-md bg-[#11111b] mb-1;
+}
+
+.sidebar-file-item.active {
+  @apply bg-[#313244];
+}
+
+/* 代码高亮主题适配 */.hljs {
   @apply bg-transparent text-[#cdd6f4];
 }
 
