@@ -65,29 +65,48 @@ npm run preview
 
 ### Docker Compose 部署
 
-**前置要求**：
-- Docker >= 20.10
-- Docker Compose >= 2.0
+多阶段构建：`node:20-alpine` 里 `npm run build`，产物 `dist` 拷进 `nginx:alpine`，由仓库里的 `nginx.conf` 提供静态服务（SPA 回退 + gzip）。
 
-**启动服务**：
+**前置要求**：Docker >= 20.10、Docker Compose >= 2.0。macOS 上 `docker` 不在默认 PATH：
 
 ```bash
-docker-compose up -d
+export PATH="/Applications/Docker.app/Contents/Resources/bin:$PATH"
 ```
 
-服务将在 http://localhost:8080/ 运行。
-
-**停止服务**：
+**构建并启动**（代码改了也是这一条）：
 
 ```bash
-docker-compose down
+docker compose up -d --build
 ```
 
-**重新构建镜像**：
+服务在 http://localhost:8080/ （宿主 8080 → 容器 80，`restart: unless-stopped`）。
+镜像与容器名由 compose 生成：`markdown_reader-markdown-reader`。
+
+**验证**：
 
 ```bash
-docker-compose up -d --build
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8080/
+docker ps --format '{{.Names}}\t{{.Status}}' | grep markdown
 ```
+
+**日志 / 停止**：
+
+```bash
+docker compose logs -f --tail 50
+docker compose down
+```
+
+**构建卡在拉 Docker Hub 怎么办**：若停在 `load metadata for docker.io/library/node:20-alpine`，先从国内镜像站取基础镜像再打成本地名：
+
+```bash
+docker pull docker.m.daocloud.io/library/node:20-alpine
+docker pull docker.m.daocloud.io/library/nginx:alpine
+docker tag docker.m.daocloud.io/library/node:20-alpine node:20-alpine
+docker tag docker.m.daocloud.io/library/nginx:alpine nginx:alpine
+docker compose build --pull=false
+```
+
+**访问限制**：打开本地文件依赖 File System Access API，只在安全上下文可用 —— `http://localhost:8080` 可以，局域网 IP 不行，要跨机器用得先上 HTTPS。
 
 ## 🚀 使用说明
 
