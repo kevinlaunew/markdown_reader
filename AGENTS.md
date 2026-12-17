@@ -13,4 +13,16 @@
 
 ## 项目差异
 
-（代码库特有的约定写这里，不重复母版）
+常用命令（`docker` 不在默认 PATH，先 `export PATH="/Applications/Docker.app/Contents/Resources/bin:$PATH"`）：
+
+- `npm run dev` —— 开发服务器；带 `?demo=1` 会打开内置示例文档（流程图 / 图片 / 表格 / 公式，仅 DEV 生效）
+- `npm run build`（`tsc -b && vite build`）、`npm run check`（`tsc -b --noEmit`）、`npm run lint`
+- 容器：`docker compose up -d --build`；镜像与容器名都是 `markdown_reader-markdown-reader`，宿主 8080 → 容器 80
+- Docker Hub 会卡在 `load metadata for docker.io/library/...`：先从 `docker.m.daocloud.io/library/<镜像>` 拉下来、`docker tag` 成本地名，再 `docker compose build --pull=false`
+
+两处非显而易见的渲染约束，改之前先读：
+
+- mermaid 必须在 `src/components/Preview.tsx` 的 `pre` 层拦截，放 `code` 层会把组件塞进 `<pre>`（非法结构）
+- 本地图片只能靠 File System Access 的**目录句柄**解析，单文件句柄拿不到父目录；单文件打开时只给占位卡
+
+`.trae/` 被 `.gitignore` 忽略，clone 后需重跑 `~/work/_shared/tools/adopt-project.sh --bridge-only` 恢复 Trae 指针。
