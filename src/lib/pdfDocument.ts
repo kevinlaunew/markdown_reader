@@ -717,12 +717,41 @@ async function rasterizeMermaidBlocks(root: HTMLElement): Promise<void> {
       if (!img) {
         if (!html2canvas) html2canvas = await getHtml2Canvas()
         const scale = 2
-        const canvas = await html2canvas(canvasEl, {
-          scale,
-          backgroundColor: '#ffffff',
-          logging: false,
-          useCORS: true,
-        })
+        // html2canvas 不套用 SVG 的 viewBox 缩放：容器宽于 viewBox 时 foreignObject 里的 HTML 会按原始坐标画，导致图被推右并裁掉。截前把容器与 svg 拉回 1:1 自然尺寸
+        const vb = svg.viewBox?.baseVal
+        const rect = svg.getBoundingClientRect()
+        const naturalW = Math.max(1, Math.round(vb && vb.width > 0 ? vb.width : rect.width || 600))
+        const naturalH = Math.max(1, Math.round(vb && vb.height > 0 ? vb.height : rect.height || 300))
+        const prevCanvasStyle = canvasEl.getAttribute('style')
+        const prevSvgStyle = svg.getAttribute('style')
+        const prevSvgW = svg.getAttribute('width')
+        const prevSvgH = svg.getAttribute('height')
+        canvasEl.style.width = `${naturalW}px`
+        canvasEl.style.height = `${naturalH}px`
+        canvasEl.style.overflow = 'visible'
+        svg.setAttribute('width', String(naturalW))
+        svg.setAttribute('height', String(naturalH))
+        svg.style.width = `${naturalW}px`
+        svg.style.height = `${naturalH}px`
+        svg.style.maxWidth = 'none'
+        let canvas: HTMLCanvasElement
+        try {
+          canvas = await html2canvas(canvasEl, {
+            scale,
+            backgroundColor: '#ffffff',
+            logging: false,
+            useCORS: true,
+          })
+        } finally {
+          if (prevCanvasStyle === null) canvasEl.removeAttribute('style')
+          else canvasEl.setAttribute('style', prevCanvasStyle)
+          if (prevSvgStyle === null) svg.removeAttribute('style')
+          else svg.setAttribute('style', prevSvgStyle)
+          if (prevSvgW === null) svg.removeAttribute('width')
+          else svg.setAttribute('width', prevSvgW)
+          if (prevSvgH === null) svg.removeAttribute('height')
+          else svg.setAttribute('height', prevSvgH)
+        }
         img = document.createElement('img')
         img.src = canvas.toDataURL('image/png')
         img.alt = ''
