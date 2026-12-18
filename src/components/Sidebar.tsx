@@ -82,9 +82,25 @@ export default function Sidebar() {
   return (
     <div className={`sidebar ${sidebarOpen ? 'open' : 'closed'}`}>
       <div className="sidebar-header">
-        <span className="text-xs font-semibold text-[#6c7086] uppercase tracking-wider">
-          {rootName ? '文件夹' : '最近文件'}
-        </span>
+        {/* 文件夹名放在标题栏当上下文，不再作为列表里的一条 */}
+        {rootName ? (
+          <div className="flex flex-1 min-w-0 items-center gap-1 mr-1">
+            <FolderTree size={13} className="shrink-0 text-[#f9e2af]" />
+            <span className="flex-1 min-w-0 truncate text-[11px] text-[#a6adc8]" title={rootName}>
+              {rootName}
+            </span>
+            <button className="sidebar-icon-btn" onClick={refreshFolder} title="重新扫描">
+              <RefreshCw size={12} className={listLoading ? 'animate-spin' : ''} />
+            </button>
+            <button className="sidebar-icon-btn" onClick={closeFolder} title="关闭文件夹">
+              <X size={12} />
+            </button>
+          </div>
+        ) : (
+          <span className="text-xs font-semibold text-[#6c7086] uppercase tracking-wider">
+            最近文件
+          </span>
+        )}
         <button onClick={toggleSidebar} className="sidebar-icon-btn" title="关闭侧栏">
           <PanelLeftClose size={16} />
         </button>
@@ -104,20 +120,7 @@ export default function Sidebar() {
         )}
 
         {rootName && (
-          <div className="mb-2">
-            <div className="folder-bar">
-              <FolderTree size={13} className="shrink-0 text-[#f9e2af]" />
-              <span className="flex-1 min-w-0 truncate text-[11px] text-[#a6adc8]" title={rootName}>
-                {rootName}
-              </span>
-              <button className="sidebar-icon-btn" onClick={refreshFolder} title="重新扫描">
-                <RefreshCw size={12} className={listLoading ? 'animate-spin' : ''} />
-              </button>
-              <button className="sidebar-icon-btn" onClick={closeFolder} title="关闭文件夹">
-                <X size={12} />
-              </button>
-            </div>
-
+          <>
             {listError && <div className="px-2 py-1 text-[10px] text-[#f38ba8]">{listError}</div>}
 
             {!listError && listLoading && folderDocs.length === 0 && (
@@ -146,11 +149,12 @@ export default function Sidebar() {
                 </button>
               )
             })}
-          </div>
+            {folderDocs.length > 0 && <div className="my-2 border-t border-[#313244]" />}
+          </>
         )}
 
         {rootName && (
-          <div className="px-2 pb-1 pt-2 text-[10px] uppercase tracking-wider text-[#585b70]">
+          <div className="px-2 pb-1 pt-1 text-[10px] uppercase tracking-wider text-[#585b70]">
             最近文件
           </div>
         )}
