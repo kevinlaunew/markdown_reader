@@ -1,9 +1,10 @@
-import { useCallback } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   FilePlus, FolderOpen, FolderTree, Save, Download, KeyRound,
-  PanelLeft, Columns2, Eye, List, BookOpen,
+  PanelLeft, Columns2, Eye, List, BookOpen, FileCode, FileText,
 } from 'lucide-react'
 import { useStore, ViewMode } from '@/store/useStore'
+import { exportDocument, type ExportFormat } from '@/lib/exportDocument'
 
 const viewModes: { mode: ViewMode; icon: typeof Columns2; label: string }[] = [
   { mode: 'edit', icon: BookOpen, label: '编辑' },
@@ -59,24 +60,46 @@ export default function Toolbar() {
     } catch { /* cancelled */ }
   }, [fileHandle, fileName, content, setFileHandle, setFileName, setDirty])
 
-  const handleExportHtml = useCallback(() => {
-    const html = `<!DOCTYPE html>
-<html lang="zh-CN">
-<head><meta charset="UTF-8"><title>${fileName || 'document'}</title>
-<style>body{font-family:system-ui;max-width:800px;margin:2em auto;padding:0 1em;line-height:1.6}
-table{border-collapse:collapse;width:100%;margin:1em 0}th,td{border:1px solid #ddd;padding:8px 12px;text-align:left}
-th{background:#f5f5f5;font-weight:600}tr:nth-child(even){background:#fafafa}code{background:#f0f0f0;padding:2px 6px;border-radius:3px}
-pre{background:#1e1e2e;color:#cdd6f4;padding:1em;border-radius:8px;overflow-x:auto}pre code{background:none;padding:0}
-blockquote{border-left:4px solid #a6e3a1;margin:1em 0;padding:0.5em 1em;color:#666}</style>
-</head><body>${document.getElementById('preview-content')?.innerHTML || ''}</body></html>`
-    const blob = new Blob([html], { type: 'text/html' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = (fileName || 'document').replace(/\.md$/, '') + '.html'
-    a.click()
-    URL.revokeObjectURL(url)
-  }, [fileName])
+  const [exportMenuOpen, setExportMenuOpen] = useState(false)
+  const [exporting, setExporting] = useState<ExportFormat | null>(null)
+  const exportRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!exportMenuOpen) return
+    const onPointerDown = (e: PointerEvent) => {
+      if (exportRef.current && !exportRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false)
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExportMenuOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [exportMenuOpen])
+
+  const handleExport = useCallback(async (format: ExportFormat) => {
+    setExportMenuOpen(false)
+    if (exporting) return
+    setExporting(format)
+    try {
+      await exportDocument(format, {
+        fileName,
+        content,
+        viewMode,
+        switchToPreview: () => setViewMode('preview'),
+      })
+    } catch (err) {
+      console.error('导出失败', err)
+      window.alert(`导出失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setExporting(null)
+    }
+  }, [exporting, fileName, content, viewMode, setViewMode])
 
   const handleNew = useCallback(() => {
     if (isDirty && !confirm('当前文件未保存，是否新建？')) return
@@ -116,9 +139,44 @@ blockquote{border-left:4px solid #a6e3a1;margin:1em 0;padding:0.5em 1em;color:#6
         <Save size={18} />
         {isDirty && <span className="ml-1 w-1.5 h-1.5 rounded-full bg-[#f38ba8]" />}
       </button>
-      <button onClick={handleExportHtml} className="toolbar-btn" title="导出 HTML">
-        <Download size={18} />
-      </button>
+      <div className="relative" ref={exportRef}>
+        <button
+          onClick={() => setExportMenuOpen((open) => !open)}
+          className={`toolbar-btn ${exportMenuOpen ? 'active' : ''}`}
+          title="导出"
+          aria-haspopup="menu"
+          aria-expanded={exportMenuOpen}
+        >
+          <Download size={18} />
+        </button>
+        {exportMenuOpen && (
+          <div
+            role="menu"
+            className="absolute left-0 top-full mt-1 z-50 w-36 rounded-md border border-[#313244] bg-[#181825] py-1 shadow-lg"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              disabled={exporting !== null}
+              onClick={() => void handleExport('html')}
+              className="flex items-center gap-2 w-full px-3 py-1.5 text-left text-xs text-[#cdd6f4] hover:bg-[#313244] disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+            >
+              <FileCode size={14} />
+              {exporting === 'html' ? '导出中…' : '导出 HTML'}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={exporting !== null}
+              onClick={() => void handleExport('pdf')}
+              className="flex items-center gap-2 w-full px-3 py-1.5 text-left text-xs text-[#cdd6f4] hover:bg-[#313244] disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+            >
+              <FileText size={14} />
+              {exporting === 'pdf' ? '导出中…' : '导出 PDF'}
+            </button>
+          </div>
+        )}
+      </div>
 
       {/* 中间：文件名 */}
       <div className="flex-1 text-center text-sm text-[#cdd6f4] truncate px-4">
