@@ -1,16 +1,19 @@
 # Markdown Reader
 
-一款专为 macOS 设计的本地 Markdown 阅读与编辑器，提供极致的 Markdown 渲染体验，特别是表格展示效果。
+一款专为 macOS 设计的本地 Markdown 阅读与编辑器，提供极致的 Markdown 渲染体验：表格、数学公式、Mermaid 流程图、本地图片，并能导出可复制的文字版 PDF。
 
 ## ✨ 功能特性
 
 - **Markdown 编辑**：基于 CodeMirror 的代码编辑器，支持语法高亮、行号、自动换行
 - **实时预览**：实时渲染 Markdown 内容，支持 GitHub Flavored Markdown (GFM)
 - **表格渲染优化**：圆角边框、斑马纹行背景、表头吸顶、hover 高亮效果
+- **Mermaid 流程图**：代码块标 `mermaid` 就渲染成流程图，深色预览与浅色 PDF 各一套主题
+- **本地图片**：md 里用相对路径写的图片靠浏览器「文件夹授权」读取，句柄存 IndexedDB，下次打开自动恢复
+- **导出 HTML / PDF**：HTML 会把本地图片内联进去（挪目录、换机器都还能看）；PDF 用 pdfmake 输出真实文本，正文、表格、代码块都能选中复制
 - **三种视图模式**：编辑模式、分屏模式、预览模式，一键切换
-- **文件操作**：新建、打开、保存、导出 HTML
+- **文件操作**：新建、打开、保存、导出
 - **拖拽打开**：直接拖拽 `.md` 文件到窗口即可打开
-- **最近文件**：自动记录最近打开的文件，快速切换
+- **最近文件**：自动记录最近打开的文件，快速切换；原文件被删或权限丢失时，顶部常驻提示条会说明「看到的是缓存内容」
 - **目录导航**：自动提取文档标题生成大纲，点击快速跳转
 - **代码高亮**：支持多种编程语言语法着色
 - **数学公式**：支持 LaTeX 数学公式渲染（KaTeX）
@@ -26,6 +29,8 @@
 - **Markdown 解析**: react-markdown + remark-gfm
 - **代码高亮**: rehype-highlight
 - **数学公式**: rehype-katex + remark-math
+- **流程图**: mermaid 11
+- **PDF 导出**: pdfmake（正文与表格）+ html2canvas（只用来把 Mermaid 图、公式截成图片放进去）
 - **图标库**: lucide-react
 
 ## 📦 安装与运行
@@ -141,6 +146,19 @@ docker compose build --pull=false
 4. **视图切换**：点击工具栏的「编辑」「分屏」「预览」按钮切换视图模式
 5. **目录导航**：点击工具栏的「目录」按钮展开目录面板，点击标题快速跳转
 
+### 导出
+
+工具栏的「导出」是下拉菜单，两个选项：
+
+- **导出 HTML**：把预览内容连同样式存成一个 `.html`；md 里的相对路径图片会被内联成 base64，所以这个文件拿到别处、脱离原目录也能正常显示
+- **导出 PDF**：直接下载 `.pdf`，不弹打印对话框。正文、标题、列表、表格单元格、代码块都是真实文本，能搜索和复制；版式固定为浅色（白底深色字），不受当前主题影响
+
+PDF 里的取舍（已知边界，不是 bug）：
+
+- Mermaid 流程图和数学公式按图片保留，图内文字不能选中复制
+- 中文用随包的 GB2312 子集字体（`scripts/subset-fonts.sh` 生成），生僻字可能缺字形
+- 表格里超高的行、整块代码放不下时会整块移到下一页，页尾留白
+
 ### 快捷键提示
 
 - **Cmd/Ctrl + S**: 保存文件
@@ -162,6 +180,7 @@ docker compose build --pull=false
 - **分割线**: `---`
 - **任务列表**: `- [x] 已完成` `- [ ] 未完成`
 - **数学公式**: `$E=mc^2$`（行内）或 `$$E=mc^2$$`（块级）
+- **流程图**: ```` ```mermaid ```` 代码块，例如 `graph TD; A-->B`
 
 ## 📁 项目结构
 
@@ -169,17 +188,38 @@ docker compose build --pull=false
 src/
 ├── components/          # 组件目录
 │   ├── Editor.tsx       # Markdown 编辑器组件
-│   ├── Preview.tsx      # 预览组件
-│   ├── Toolbar.tsx      # 工具栏组件
+│   ├── Preview.tsx      # 预览组件（在 pre 层拦截 mermaid）
+│   ├── MermaidBlock.tsx # Mermaid 渲染块
+│   ├── MarkdownImage.tsx# 图片：本地相对路径 / 占位卡
+│   ├── Toolbar.tsx      # 工具栏组件（含导出下拉）
 │   ├── Sidebar.tsx      # 侧栏组件（最近文件）
+│   ├── FileNotice.tsx   # 最近文件失效 / 读取失败的提示条
+│   ├── Empty.tsx        # 空状态
 │   └── TocNav.tsx       # 目录导航组件
+├── lib/                 # 与 UI 无关的逻辑
+│   ├── exportDocument.ts# 导出入口（html / pdf）
+│   ├── pdfDocument.ts   # DOM → pdfmake docDefinition
+│   ├── pdfFonts.ts      # 随包中文字体注册
+│   ├── folder.ts        # 文件夹授权的选取与权限恢复
+│   ├── handleStore.ts   # 目录句柄存 IndexedDB
+│   ├── localImage.ts    # 相对路径 → 目录句柄读文件
+│   ├── mermaid.ts       # Mermaid 初始化与深色主题
+│   ├── mermaidLight.ts  # 导出 PDF 时用的浅色主题（SVG 字符串）
+│   ├── demo.ts          # 内置示例文档（DEV + ?demo=1）
+│   └── utils.ts
+├── hooks/
+│   └── useTheme.ts      # 主题切换
 ├── store/               # 状态管理
 │   └── useStore.ts      # Zustand store
 ├── pages/               # 页面目录
 │   └── Home.tsx         # 主页面
+├── assets/fonts/        # 子集字体（PDF 用）
 ├── App.tsx              # 应用入口
 ├── main.tsx             # React 入口
 └── index.css            # 全局样式
+
+scripts/
+└── subset-fonts.sh      # 生成 PDF 用的中文子集字体
 ```
 
 ## 📝 配置说明
