@@ -356,6 +356,11 @@
   @apply bg-[#313244];
 }
 
+/* 最近文件右侧的关闭按钮 */
+.sidebar-close-btn {
+  @apply flex items-center justify-center w-5 h-5 rounded shrink-0 text-[#585b70] hover:text-[#f38ba8] hover:bg-[#45475a] transition-all duration-150;
+}
+
 /* 代码高亮主题适配 */.hljs {
   @apply bg-transparent text-[#cdd6f4];
 }

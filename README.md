@@ -82,6 +82,22 @@ docker compose up -d --build
 服务在 http://localhost:8080/ （宿主 8080 → 容器 80，`restart: unless-stopped`）。
 镜像与容器名由 compose 生成：`markdown_reader-markdown-reader`。
 
+### 开发模式（改代码不重建镜像）
+
+日常改代码用 `docker-compose.dev.yml`：`node:20-alpine` 直接跑 Vite dev server，源码目录挂载进容器，保存即热更新（HMR），不用 `--build`。
+
+```bash
+docker compose down                          # 正式容器占着 8080，先停
+docker compose -f docker-compose.dev.yml up -d
+```
+
+还是 http://localhost:8080/ ，但后台是 Vite（HMR、`?demo=1` 可用）。容器名 `markdown-reader-dev`。
+
+- 首次启动在容器内 `npm ci`（Linux 版依赖），依赖装在 `mdreader_node_modules` 卷里，之后秒起
+- `package.json` / `package-lock.json` 变了要重装：`docker compose -f docker-compose.dev.yml down -v` 再 up
+- 改文件后浏览器没自动刷新（bind mount 丢文件事件）：`CHOKIDAR_USEPOLLING=true docker compose -f docker-compose.dev.yml up -d`
+- 改完要发版，回到正式镜像：`docker compose -f docker-compose.dev.yml down && docker compose up -d --build`
+
 **验证**：
 
 ```bash

@@ -7,7 +7,7 @@ import { listMarkdownFiles, indentLevel, type FolderDoc } from '@/lib/folder'
 
 export default function Sidebar() {
   const {
-    sidebarOpen, toggleSidebar, recentFiles, openFile,
+    sidebarOpen, toggleSidebar, recentFiles, openFile, fileName, removeRecentFile,
     rootHandle, rootName, relPath, openFromFolder, closeFolder, setFileHandle,
   } = useStore()
 
@@ -37,6 +37,14 @@ export default function Sidebar() {
 
   const handleOpenRecent = (file: RecentFile) => {
     openFile(file.name, file.content, null)
+  }
+
+  const handleCloseRecent = (file: RecentFile) => {
+    const { fileName: current, isDirty: dirty } = useStore.getState()
+    if (current === file.name && dirty && !confirm('当前文件未保存，关闭后修改会丢失，确定关闭？')) {
+      return
+    }
+    removeRecentFile(file.name)
   }
 
   const handleOpenDoc = async (doc: FolderDoc) => {
@@ -125,22 +133,38 @@ export default function Sidebar() {
         {recentFiles.length === 0 ? (
           <div className="text-center text-[#6c7086] text-xs py-6">暂无最近文件</div>
         ) : (
-          recentFiles.map((file) => (
-            <button
-              key={file.name + file.lastOpened}
-              onClick={() => handleOpenRecent(file)}
-              className="sidebar-file-item"
-            >
-              <FileText size={14} className="shrink-0 text-[#a6e3a1]" />
-              <div className="flex-1 min-w-0">
-                <div className="text-sm text-[#cdd6f4] truncate">{file.name}</div>
-                <div className="flex items-center gap-1 text-[10px] text-[#6c7086]">
-                  <Clock size={10} />
-                  {formatTime(file.lastOpened)}
-                </div>
+          recentFiles.map((file) => {
+            const active = fileName === file.name
+            return (
+              <div
+                key={file.name + file.lastOpened}
+                className={`sidebar-file-item group pr-1 ${active ? 'active' : ''}`}
+              >
+                <button
+                  onClick={() => handleOpenRecent(file)}
+                  className="flex flex-1 min-w-0 items-center gap-2 text-left"
+                  title={file.name}
+                >
+                  <FileText size={14} className="shrink-0 text-[#a6e3a1]" />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm text-[#cdd6f4] truncate">{file.name}</div>
+                    <div className="flex items-center gap-1 text-[10px] text-[#6c7086]">
+                      <Clock size={10} />
+                      {formatTime(file.lastOpened)}
+                    </div>
+                  </div>
+                </button>
+                <button
+                  onClick={() => handleCloseRecent(file)}
+                  className="sidebar-close-btn"
+                  title="关闭文件（从最近文件中移除）"
+                  aria-label={`关闭 ${file.name}`}
+                >
+                  <X size={13} />
+                </button>
               </div>
-            </button>
-          ))
+            )
+          })
         )}
       </div>
     </div>

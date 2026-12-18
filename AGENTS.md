@@ -17,7 +17,8 @@
 
 - `npm run dev` —— 开发服务器；带 `?demo=1` 会打开内置示例文档（流程图 / 图片 / 表格 / 公式，仅 DEV 生效）
 - `npm run build`（`tsc -b && vite build`）、`npm run check`（`tsc -b --noEmit`）、`npm run lint`
-- 容器：`docker compose up -d --build`；镜像与容器名都是 `markdown_reader-markdown-reader`，宿主 8080 → 容器 80
+- 容器（日常开发用这个，改代码不重建）：`docker compose -f docker-compose.dev.yml up -d`，源码挂载 + Vite HMR，仍走 8080，容器名 `markdown-reader-dev`；两套容器都占 8080，起一个先停另一个
+- 容器（发版）：`docker compose up -d --build`；镜像与容器名都是 `markdown_reader-markdown-reader`，宿主 8080 → 容器 80
 - Docker Hub 会卡在 `load metadata for docker.io/library/...`：先从 `docker.m.daocloud.io/library/<镜像>` 拉下来、`docker tag` 成本地名，再 `docker compose build --pull=false`
 
 两处非显而易见的渲染约束，改之前先读：

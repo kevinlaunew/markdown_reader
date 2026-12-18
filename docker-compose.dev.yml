@@ -1,0 +1,35 @@
+# 开发模式：源码挂载进容器，Vite 提供 HMR，改代码不用重建镜像
+#
+#   export PATH="/Applications/Docker.app/Contents/Resources/bin:$PATH"
+#   docker compose -f docker-compose.dev.yml up        # 前台，看日志
+#   docker compose -f docker-compose.dev.yml up -d     # 后台
+#
+# 访问 http://localhost:8080（和正式容器同一个地址，二选一跑，别同时起）
+#
+# 首次启动会在容器里 npm ci（Linux 版依赖），之后复用 mdreader_node_modules 卷，秒起。
+# package.json / package-lock.json 变了要重装依赖：
+#   docker compose -f docker-compose.dev.yml down -v && docker compose -f docker-compose.dev.yml up -d
+
+services:
+  dev:
+    image: node:20-alpine
+    container_name: markdown-reader-dev
+    working_dir: /app
+    command: >
+      sh -c "npm config set registry https://registry.npmmirror.com &&
+      ([ -d node_modules/.bin ] || npm ci) &&
+      npm run dev -- --host 0.0.0.0 --port 5173"
+    ports:
+      - "8080:5173"
+    volumes:
+      # 代码实时挂载：编辑即生效
+      - .:/app
+      # node_modules 用独立卷，避免把 macOS 的二进制依赖带进 Linux 容器
+      - mdreader_node_modules:/app/node_modules
+    environment:
+      # 如果改文件后浏览器没自动刷新（bind mount 的文件事件丢失），下面改成 true 走轮询
+      - CHOKIDAR_USEPOLLING=${CHOKIDAR_USEPOLLING:-false}
+    restart: unless-stopped
+
+volumes:
+  mdreader_node_modules:

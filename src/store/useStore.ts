@@ -37,6 +37,7 @@ interface AppState {
   toggleSidebar: () => void
   toggleToc: () => void
   addRecentFile: (name: string, content: string) => void
+  removeRecentFile: (name: string) => void
   openFile: (name: string, content: string, handle: FileSystemFileHandle | null) => void
   openFolder: (handle: FileSystemDirectoryHandle) => void
   openFromFolder: (handle: FileSystemDirectoryHandle, relPath: string, content: string) => void
@@ -88,6 +89,24 @@ export const useStore = create<AppState>((set, get) => ({
     const updated = files.slice(0, MAX_RECENT)
     saveRecentFiles(updated)
     set({ recentFiles: updated })
+  },
+
+  removeRecentFile: (name) => {
+    const updated = get().recentFiles.filter((f) => f.name !== name)
+    saveRecentFiles(updated)
+    // 关掉的正好是当前打开的文件，就一并把编辑器清空
+    if (get().fileName === name) {
+      set({
+        recentFiles: updated,
+        fileName: null,
+        content: '',
+        fileHandle: null,
+        isDirty: false,
+        relPath: null,
+      })
+    } else {
+      set({ recentFiles: updated })
+    }
   },
 
   openFile: (name, content, handle) => {
