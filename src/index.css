@@ -347,18 +347,9 @@
   @apply text-xs text-[#6c7086];
 }
 
-/* ========== 侧栏文件夹 ========== */
-.folder-bar {
-  @apply flex items-center gap-1 px-2 py-1.5 rounded-md bg-[#11111b] mb-1;
-}
-
+/* ========== 侧栏最近文件 ========== */
 .sidebar-file-item.active {
   @apply bg-[#313244];
-}
-
-/* 「允许访问上次的文件夹」小按钮 */
-.sidebar-grant-btn {
-  @apply shrink-0 rounded bg-[#f9e2af]/15 px-2 py-0.5 text-[10px] text-[#f9e2af] hover:bg-[#f9e2af]/25 transition-all duration-150;
 }
 
 /* 最近文件右侧的关闭按钮 */

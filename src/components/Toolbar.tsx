@@ -1,6 +1,6 @@
 import { useCallback } from 'react'
 import {
-  FilePlus, FolderOpen, FolderTree, Save, Download,
+  FilePlus, FolderOpen, FolderTree, Save, Download, KeyRound,
   PanelLeft, Columns2, Eye, List, BookOpen,
 } from 'lucide-react'
 import { useStore, ViewMode } from '@/store/useStore'
@@ -14,6 +14,7 @@ const viewModes: { mode: ViewMode; icon: typeof Columns2; label: string }[] = [
 export default function Toolbar() {
   const { viewMode, setViewMode, sidebarOpen, toggleSidebar, tocOpen, toggleToc } = useStore()
   const { fileName, content, fileHandle, isDirty, setFileName, setFileHandle, setDirty, openFile, newFile, openFolder } = useStore()
+  const { rootPermission, savedRootName, rootHandle, grantRoot } = useStore()
 
   const handleOpen = useCallback(async () => {
     try {
@@ -34,9 +35,8 @@ export default function Toolbar() {
     try {
       const handle = await window.showDirectoryPicker({ id: 'markdown-reader-folder', mode: 'read' })
       openFolder(handle)
-      if (!sidebarOpen) toggleSidebar()
     } catch { /* cancelled */ }
-  }, [openFolder, sidebarOpen, toggleSidebar])
+  }, [openFolder])
 
   const handleSave = useCallback(async () => {
     try {
@@ -101,6 +101,17 @@ blockquote{border-left:4px solid #a6e3a1;margin:1em 0;padding:0.5em 1em;color:#6
       <button onClick={handleOpenFolder} className="toolbar-btn" title="打开文件夹（md 里的相对图片要这样才能显示）">
         <FolderTree size={18} />
       </button>
+      {/* 上次授权过文件夹、这次还差一下允许：只放一个图标，不显示目录名 */}
+      {rootPermission === 'prompt' && savedRootName && !rootHandle && (
+        <button
+          onClick={() => void grantRoot()}
+          className="toolbar-btn relative text-[#f9e2af]"
+          title="恢复上次的文件夹授权（读图片用），点一下即可"
+        >
+          <KeyRound size={18} />
+          <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[#f9e2af]" />
+        </button>
+      )}
       <button onClick={handleSave} className="toolbar-btn" title="保存文件">
         <Save size={18} />
         {isDirty && <span className="ml-1 w-1.5 h-1.5 rounded-full bg-[#f38ba8]" />}
