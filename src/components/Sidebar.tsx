@@ -1,23 +1,32 @@
 import { FileText, Clock, PanelLeftClose, X } from 'lucide-react'
 import { useStore, RecentFile } from '@/store/useStore'
-import { readFileByPath } from '@/lib/folder'
+import { classifyReadError, readFileByPath } from '@/lib/folder'
 
 export default function Sidebar() {
   const {
     sidebarOpen, toggleSidebar, recentFiles, openFile, fileName, removeRecentFile,
-    rootHandle, openFromFolder,
+    rootHandle, openFromFolder, markRecentStale, setFileNotice,
   } = useStore()
 
   const handleOpenRecent = async (file: RecentFile) => {
-    // 记住过路径就直接按路径重读，图片跟着出来；读不到再退回缓存内容
-    if (file.relPath && rootHandle) {
-      try {
-        const text = await readFileByPath(rootHandle, file.relPath)
-        openFromFolder(rootHandle, file.relPath, text)
-        return
-      } catch { /* 文件被移动或删掉 */ }
+    // 没有路径或没有授权目录：只能开缓存，谈不上「失效」，不标记也不提示
+    if (!file.relPath || !rootHandle) {
+      openFile(file.name, file.content, null)
+      return
     }
-    openFile(file.name, file.content, null)
+    try {
+      const text = await readFileByPath(rootHandle, file.relPath)
+      openFromFolder(rootHandle, file.relPath, text)
+      // 读成功即清掉旧标记，用户能看出文件放回来了
+      if (file.stale) markRecentStale(file.name, false)
+    } catch (error) {
+      const failure = classifyReadError(error)
+      // 打开缓存副本，先把内容保住，再告诉用户这份不是磁盘上的
+      openFile(file.name, file.content, null)
+      if (failure === 'stale') markRecentStale(file.name, true)
+      setFileNotice({ kind: failure === 'stale' ? 'stale' : 'unreadable', name: file.name })
+      if (failure === 'other') console.warn('[最近文件] 读取失败', error)
+    }
   }
 
   const handleCloseRecent = (file: RecentFile) => {
@@ -57,6 +66,7 @@ export default function Sidebar() {
         ) : (
           recentFiles.map((file) => {
             const active = fileName === file.name
+            const stale = file.stale === true
             return (
               <div
                 key={file.name + file.lastOpened}
@@ -64,12 +74,19 @@ export default function Sidebar() {
               >
                 <button
                   onClick={() => handleOpenRecent(file)}
-                  className="flex flex-1 min-w-0 items-center gap-2 text-left"
-                  title={file.relPath || file.name}
+                  className={`flex flex-1 min-w-0 items-center gap-2 text-left ${stale ? 'opacity-60' : ''}`}
+                  title={stale ? `本地文件已失效：${file.relPath || file.name}` : (file.relPath || file.name)}
                 >
-                  <FileText size={14} className="shrink-0 text-[#a6e3a1]" />
+                  <FileText size={14} className={`shrink-0 ${stale ? 'text-[#f38ba8]' : 'text-[#a6e3a1]'}`} />
                   <div className="flex-1 min-w-0">
-                    <div className="text-sm text-[#cdd6f4] truncate">{file.name}</div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-sm text-[#cdd6f4] truncate">{file.name}</span>
+                      {stale && (
+                        <span className="shrink-0 rounded bg-[#f38ba8]/15 px-1 text-[10px] leading-4 text-[#f38ba8]">
+                          已失效
+                        </span>
+                      )}
+                    </div>
                     <div className="flex items-center gap-1 text-[10px] text-[#6c7086]">
                       <Clock size={10} />
                       {formatTime(file.lastOpened)}

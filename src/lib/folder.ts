@@ -72,6 +72,18 @@ export async function readFileByPath(
  * 在已授权的文件夹里找「这个 md」的相对路径：
  * 先按文件名筛，再用内容比对；只有唯一命中才返回，避免同名文件认错。
  */
+/** 读取失败的三类：文件不见了、权限/安全拒绝、其他未知 */
+export type ReadFailure = 'stale' | 'unreadable' | 'other'
+
+export function classifyReadError(error: unknown): ReadFailure {
+  const name = error instanceof DOMException
+    ? error.name
+    : (error as { name?: string } | null)?.name
+  if (name === 'NotFoundError' || name === 'TypeMismatchError') return 'stale'
+  if (name === 'NotAllowedError' || name === 'SecurityError') return 'unreadable'
+  return 'other'
+}
+
 export async function findFileByContent(
   root: FileSystemDirectoryHandle,
   name: string,

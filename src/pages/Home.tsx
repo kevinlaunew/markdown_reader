@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useStore } from '@/store/useStore'
 import Toolbar from '@/components/Toolbar'
+import FileNotice from '@/components/FileNotice'
 import Sidebar from '@/components/Sidebar'
 import Editor from '@/components/Editor'
 import Preview, { TocItem } from '@/components/Preview'
@@ -40,6 +41,7 @@ export default function Home() {
       onDragOver={handleDragOver}
     >
       <Toolbar />
+      <FileNotice />
 
       <div className="flex-1 flex overflow-hidden">
         <Sidebar />

@@ -13,6 +13,14 @@ export interface RecentFile {
   content: string
   /** 相对已授权文件夹的路径，用来重新读取文件、让图片跟着出来 */
   relPath?: string
+  /** 上一次按路径读取失败；缺省视为 false，兼容旧数据 */
+  stale?: boolean
+}
+
+export type FileNoticeKind = 'stale' | 'unreadable'
+export interface FileNotice {
+  kind: FileNoticeKind
+  name: string
 }
 
 interface AppState {
@@ -38,6 +46,8 @@ interface AppState {
 
   // 最近文件
   recentFiles: RecentFile[]
+  /** 当前文档上方的提示条，切换文件即清空，不持久化 */
+  fileNotice: FileNotice | null
 
   // 操作
   setContent: (content: string) => void
@@ -49,6 +59,8 @@ interface AppState {
   toggleToc: () => void
   addRecentFile: (name: string, content: string, relPath?: string) => void
   removeRecentFile: (name: string) => void
+  markRecentStale: (name: string, stale: boolean) => void
+  setFileNotice: (notice: FileNotice | null) => void
   openFile: (name: string, content: string, handle: FileSystemFileHandle | null) => void
   restoreRoot: () => Promise<void>
   grantRoot: () => Promise<void>
@@ -89,6 +101,7 @@ export const useStore = create<AppState>((set, get) => ({
   sidebarOpen: true,
   tocOpen: false,
   recentFiles: loadRecentFiles(),
+  fileNotice: null,
 
   setContent: (content) => set({ content, isDirty: true }),
   setFileName: (name) => set({ fileName: name }),
@@ -109,6 +122,7 @@ export const useStore = create<AppState>((set, get) => ({
   removeRecentFile: (name) => {
     const updated = get().recentFiles.filter((f) => f.name !== name)
     saveRecentFiles(updated)
+    const notice = get().fileNotice
     // 关掉的正好是当前打开的文件，就一并把编辑器清空
     if (get().fileName === name) {
       set({
@@ -118,11 +132,20 @@ export const useStore = create<AppState>((set, get) => ({
         fileHandle: null,
         isDirty: false,
         relPath: null,
+        fileNotice: notice?.name === name ? null : notice,
       })
     } else {
-      set({ recentFiles: updated })
+      set({ recentFiles: updated, fileNotice: notice?.name === name ? null : notice })
     }
   },
+
+  markRecentStale: (name, stale) => {
+    const updated = get().recentFiles.map((f) => (f.name === name ? { ...f, stale } : f))
+    saveRecentFiles(updated)
+    set({ recentFiles: updated })
+  },
+
+  setFileNotice: (notice) => set({ fileNotice: notice }),
 
   openFile: (name, content, handle) => {
     set({
@@ -131,6 +154,7 @@ export const useStore = create<AppState>((set, get) => ({
       fileHandle: handle,
       isDirty: false,
       relPath: null,
+      fileNotice: null,
     })
     get().addRecentFile(name, content)
     // 已经授权过文件夹：自动认领同名同内容的文件，图片就不用再选一次目录
@@ -181,6 +205,7 @@ export const useStore = create<AppState>((set, get) => ({
       content,
       fileHandle: null,
       isDirty: false,
+      fileNotice: null,
     })
     get().addRecentFile(relPath.split('/').pop() || relPath, content, relPath)
   },
@@ -197,6 +222,7 @@ export const useStore = create<AppState>((set, get) => ({
       fileHandle: null,
       isDirty: false,
       relPath: null,
+      fileNotice: null,
     })
   },
 }))
