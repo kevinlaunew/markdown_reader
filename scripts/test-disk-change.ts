@@ -37,3 +37,44 @@ test('dirty 标记丢了但编辑器内容不是基线 → 仍判 conflict，不
   const v = compareDisk({ baseline: OLD, editor: '# 别的\n', dirty: false, disk: NEW })
   assert.equal(v, 'conflict')
 })
+
+// —— 按相对路径读磁盘（真实代码路径，用假句柄跑）——
+import { getFileByPath, readFileByPath } from '../src/lib/folder.ts'
+
+function fakeRoot(tree: Record<string, string>) {
+  const file = (text: string) => ({
+    getFile: async () => new File([text], 'x.md', { lastModified: 1700000000000 }),
+  })
+  const dir = (prefix: string): unknown => ({
+    kind: 'directory',
+    getFileHandle: async (name: string) => {
+      const key = prefix ? `${prefix}/${name}` : name
+      if (!(key in tree)) { const e = new Error('nope'); e.name = 'NotFoundError'; throw e }
+      return file(tree[key])
+    },
+    getDirectoryHandle: async (name: string) => {
+      const key = prefix ? `${prefix}/${name}` : name
+      const hasChild = Object.keys(tree).some((k) => k.startsWith(key + '/'))
+      if (!hasChild) { const e = new Error('nope'); e.name = 'NotFoundError'; throw e }
+      return dir(key)
+    },
+  })
+  return dir('') as FileSystemDirectoryHandle
+}
+
+test('相对路径多级目录能读到文本与 lastModified', async () => {
+  const root = fakeRoot({ 'a/b/c.md': '# c\n' })
+  const file = await getFileByPath(root, 'a/b/c.md')
+  assert.equal(await file.text(), '# c\n')
+  assert.equal(file.lastModified, 1700000000000)
+})
+
+test('readFileByPath 仍返回文本（旧调用点不变）', async () => {
+  const root = fakeRoot({ 'a/b/c.md': '# c\n' })
+  assert.equal(await readFileByPath(root, 'a/b/c.md'), '# c\n')
+})
+
+test('路径不存在时抛 NotFoundError（上层据此判「已失效」）', async () => {
+  const root = fakeRoot({ 'a/b/c.md': '# c\n' })
+  await assert.rejects(() => getFileByPath(root, 'a/gone.md'), (e: Error & { name?: string }) => e.name === 'NotFoundError')
+})

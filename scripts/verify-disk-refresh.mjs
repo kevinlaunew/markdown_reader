@@ -1,7 +1,7 @@
 // 验收脚本（headless Chrome + CDP）：验证「文件在磁盘上被改过，回到页面能被发现」
 // 用法：npm run verify:disk
 // 前提：dev 容器在 http://localhost:8080 跑着（docker compose -f docker-compose.dev.yml up -d）
-// 覆盖三种情况：磁盘更新→自动刷新、有本地改动→冲突不覆盖、文件被删→失效提示
+// 覆盖六种情况：聚焦自动刷新、冲突不覆盖、点按钮才覆盖、侧栏点开同一文件、文件被删失效、无来源缓存提示、保存后基线跟上
 //
 // 注意：必须拿到「应用自己加载的那个 store 模块」。dev 下 Vite 会给被 HMR 失效过的模块加 ?t= 查询串，
 // 直接 import '/src/store/useStore.ts' 会拿到另一个实例（状态不共享，测试就变成自欺欺人）。
@@ -170,9 +170,102 @@ await evaluate(`window.dispatchEvent(new Event('focus')); true`)
 await sleep(600)
 const gone = await evaluate(`(() => {
   const s = window.__mrStore.getState()
-  return { notice: s.fileNotice && s.fileNotice.kind, bar: (document.querySelector('[role=status]') || {}).innerText || '' }
+  const item = [...document.querySelectorAll('.sidebar-file-item')].find((el) => el.innerText.includes('__watch-test.md'))
+  return { notice: s.fileNotice && s.fileNotice.kind, bar: (document.querySelector('[role=status]') || {}).innerText || '',
+    sidebarStale: !!(item && item.innerText.includes('已失效')) }
 })()`)
-results.push(['文件被删/移走 → 失效提示', gone.notice === 'stale' && gone.bar.includes('已失效'), JSON.stringify(gone)])
+results.push(['文件被删/移走 → 失效提示 + 侧栏标记已失效',
+  gone.notice === 'stale' && gone.bar.includes('已失效') && gone.sidebarStale, JSON.stringify(gone)])
+
+// —— 场景 4：点侧栏里的当前这份文件 → 也按磁盘刷新并提示（侧栏那条要高亮）——
+const V4 = '# 第四版\n\n侧栏点开时的磁盘内容。\n'
+await evaluate(`(() => {
+  // 恢复成能读的句柄，再把磁盘改成第四版
+  window.__watchDisk.text = ${JSON.stringify(V4)}
+  window.__mrStore.setState({
+    fileHandle: { kind: 'file', name: '__watch-test.md',
+      getFile: async () => new File([window.__watchDisk.text], '__watch-test.md', { lastModified: Date.now() }) },
+  })
+  window.__mrStore.getState().markRecentStale('__watch-test.md', false)
+  return true
+})()`)
+const sidebarClick = await evaluate(`(async () => {
+  const item = [...document.querySelectorAll('.sidebar-file-item')].find((el) => el.innerText.includes('__watch-test.md'))
+  const btn = item && item.querySelector('button')
+  btn && btn.click()
+  await new Promise((r) => setTimeout(r, 600))
+  const s = window.__mrStore.getState()
+  const bar = document.querySelector('[role=status]')
+  const itemAfter = [...document.querySelectorAll('.sidebar-file-item')].find((el) => el.innerText.includes('__watch-test.md'))
+  return { clicked: !!btn, content: s.content, notice: s.fileNotice && s.fileNotice.kind,
+    bar: bar ? bar.innerText : '', active: !!(itemAfter && itemAfter.className.includes('active')) }
+})()`)
+results.push(['点侧栏同一文件 → 按磁盘刷新、提示已更新、侧栏高亮',
+  sidebarClick.clicked && sidebarClick.content === V4 && sidebarClick.notice === 'updated'
+  && sidebarClick.bar.includes('已刷新为最新') && sidebarClick.active,
+  JSON.stringify(sidebarClick)])
+
+// —— 场景 5：保存后基线跟着走，聚焦不再误报冲突/过时 ——
+const SAVE = '# 保存后\n'
+const BEFORE = '# 保存前\n'
+const CACHE = '# 只有缓存\n'
+await evaluate(`(() => {
+  window.__watchDisk.text = ${JSON.stringify(BEFORE)}
+  window.__written = null
+  const store = window.__mrStore
+  const handle = {
+    kind: 'file', name: '__save-test.md',
+    createWritable: async () => ({
+      write: async (t) => { window.__written = t; window.__watchDisk.text = t },
+      close: async () => {},
+    }),
+    getFile: async () => new File([window.__watchDisk.text], '__save-test.md', { lastModified: Date.now() }),
+  }
+  store.getState().openFile('__save-test.md', window.__watchDisk.text, handle)
+  store.getState().setContent(${JSON.stringify(SAVE)})
+  return true
+})()`)
+const saved = await evaluate(`(async () => {
+  const btn = document.querySelector('button[title="保存文件"]')
+  btn && btn.click()
+  await new Promise((r) => setTimeout(r, 500))
+  const s = window.__mrStore.getState()
+  return { clicked: !!btn, dirty: s.isDirty, content: s.content, baseline: s.diskBaseline,
+    disk: window.__watchDisk.text, written: window.__written, notice: s.fileNotice }
+})()`)
+await sleep(1600)
+await evaluate(`window.dispatchEvent(new Event('focus')); true`)
+await sleep(600)
+const afterSave = await evaluate(`(() => {
+  const s = window.__mrStore.getState()
+  return { content: s.content, dirty: s.isDirty, notice: s.fileNotice && s.fileNotice.kind }
+})()`)
+results.push(['保存后基线跟上磁盘，聚焦不误报冲突/过时',
+  saved.clicked && saved.dirty === false && saved.content === SAVE && saved.baseline === SAVE
+  && saved.written === SAVE && saved.disk === SAVE
+  && afterSave.notice === null && afterSave.dirty === false,
+  JSON.stringify({ saved, afterSave })])
+
+// —— 场景 6：没有任何可复读来源（拖拽单文件）→ 点侧栏只能说清是缓存 ——
+await evaluate(`(() => {
+  const store = window.__mrStore
+  store.setState({ fileHandle: null, relPath: null })
+  store.getState().openFile('__cache-only.md', ${JSON.stringify(CACHE)}, null)
+  return true
+})()`)
+await sleep(300)
+const cached = await evaluate(`(async () => {
+  const item = [...document.querySelectorAll('.sidebar-file-item')].find((el) => el.innerText.includes('__cache-only.md'))
+  const btn = item && item.querySelector('button')
+  btn && btn.click()
+  await new Promise((r) => setTimeout(r, 400))
+  const s = window.__mrStore.getState()
+  const bar = document.querySelector('[role=status]')
+  return { clicked: !!btn, notice: s.fileNotice && s.fileNotice.kind, bar: bar ? bar.innerText : '', content: s.content }
+})()`)
+results.push(['没有可复读来源 → 明确标注「显示的是缓存内容」',
+  cached.clicked && cached.notice === 'cached' && cached.bar.includes('缓存的内容'),
+  JSON.stringify(cached)])
 
 console.log('\n===== 验收结果 =====')
 for (const [name, ok, detail] of results) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}\n      ${detail}`)
