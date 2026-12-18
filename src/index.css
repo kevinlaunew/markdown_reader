@@ -257,6 +257,15 @@
   height: auto;
 }
 
+/* mermaid 的 html 标签会拆成 span > p 两层，classDef 的颜色只写在 span 上，
+   p 自带一条主题色的 color 规则把它盖掉——浅底块里就出现了浅色字，看着像糊了一层白雾。
+   这里让内层一律继承 span 上的颜色（没写 classDef 的节点继承的仍是主题色，不受影响）。 */
+.mermaid-canvas svg .nodeLabel p,
+.mermaid-canvas svg .nodeLabel p span,
+.mermaid-canvas svg .nodeLabel span > span {
+  color: inherit !important;
+}
+
 .mermaid-toolbar {
   @apply absolute top-1.5 right-1.5 z-10 opacity-0 transition-opacity duration-150;
 }
