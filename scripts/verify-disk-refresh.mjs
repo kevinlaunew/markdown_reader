@@ -1,7 +1,8 @@
 // 验收脚本（headless Chrome + CDP）：验证「文件在磁盘上被改过，回到页面能被发现」
 // 用法：npm run verify:disk
 // 前提：dev 容器在 http://localhost:8080 跑着（docker compose -f docker-compose.dev.yml up -d）
-// 覆盖六种情况：聚焦自动刷新、冲突不覆盖、点按钮才覆盖、侧栏点开同一文件、文件被删失效、无来源缓存提示、保存后基线跟上
+// 覆盖七种情况：聚焦自动刷新、冲突不覆盖、点按钮才覆盖、侧栏点开同一文件、文件被删失效、
+// 无来源缓存提示、保存后基线跟上、以及「谁都不点只等轮询」（后台改文件的真实场景）
 //
 // 注意：必须拿到「应用自己加载的那个 store 模块」。dev 下 Vite 会给被 HMR 失效过的模块加 ?t= 查询串，
 // 直接 import '/src/store/useStore.ts' 会拿到另一个实例（状态不共享，测试就变成自欺欺人）。
@@ -111,24 +112,33 @@ await evaluate(`(() => {
 })()`)
 await sleep(300)
 
-// 外部把磁盘内容改成第二版，然后「切回页面」
-await evaluate(`window.__watchDisk.text = ${JSON.stringify(V2)}; true`)
-await evaluate(`window.dispatchEvent(new Event('focus')); true`)
-await sleep(600)
-const afterFocus = await evaluate(`(() => {
-  const s = window.__mrStore.getState()
-  return { content: s.content, dirty: s.isDirty, notice: s.fileNotice && s.fileNotice.kind,
-    bar: (document.querySelector('[role=status]') || {}).innerText || '' }
-})()`)
+// 外部把磁盘内容改成第二版，然后「切回页面」——改与派发放在同一个同步任务里，
+// 免得后台 3s 轮询抢在前面（那样测的就不是 focus 这条路了）
+await sleep(1600)
+await evaluate(`(() => { window.__watchDisk.text = ${JSON.stringify(V2)}; window.dispatchEvent(new Event('focus')); return true })()`)
+// focus 可能正好撞上 1.5s 的检查节流（后台 3s 轮询也在跑），最多等 4s 看它自己发现
+let afterFocus = null
+for (let i = 0; i < 8; i++) {
+  await sleep(500)
+  afterFocus = await evaluate(`(() => {
+    const s = window.__mrStore.getState()
+    return { content: s.content, dirty: s.isDirty, notice: s.fileNotice && s.fileNotice.kind,
+      bar: (document.querySelector('[role=status]') || {}).innerText || '' }
+  })()`)
+  if (afterFocus.content === V2) break
+}
 results.push(['磁盘更新 + 无本地改动 → 自动刷新并提示',
   afterFocus.content === V2 && afterFocus.dirty === false && afterFocus.notice === 'updated' && afterFocus.bar.includes('已刷新为最新'),
   JSON.stringify(afterFocus)])
 
 // —— 场景 2：有未保存改动，磁盘又变了 → 冲突提示，不覆盖 ——
-await evaluate(`window.__mrStore.getState().setContent(${JSON.stringify(LOCAL)}); true`)
-await evaluate(`window.__watchDisk.text = ${JSON.stringify(V3)}; true`)
 await sleep(1600) // 等 1.5s 的检查节流过去
-await evaluate(`window.dispatchEvent(new Event('focus')); true`)
+await evaluate(`(() => {
+  window.__mrStore.getState().setContent(${JSON.stringify(LOCAL)})
+  window.__watchDisk.text = ${JSON.stringify(V3)}
+  window.dispatchEvent(new Event('focus'))
+  return true
+})()`)
 await sleep(600)
 const conflict = await evaluate(`(() => {
   const s = window.__mrStore.getState()
@@ -179,17 +189,14 @@ results.push(['文件被删/移走 → 失效提示 + 侧栏标记已失效',
 
 // —— 场景 4：点侧栏里的当前这份文件 → 也按磁盘刷新并提示（侧栏那条要高亮）——
 const V4 = '# 第四版\n\n侧栏点开时的磁盘内容。\n'
-await evaluate(`(() => {
-  // 恢复成能读的句柄，再把磁盘改成第四版
-  window.__watchDisk.text = ${JSON.stringify(V4)}
+const sidebarClick = await evaluate(`(async () => {
+  // 恢复成能读的句柄；改磁盘与点击放在同一个同步任务里，避免轮询抢先
   window.__mrStore.setState({
     fileHandle: { kind: 'file', name: '__watch-test.md',
       getFile: async () => new File([window.__watchDisk.text], '__watch-test.md', { lastModified: Date.now() }) },
   })
   window.__mrStore.getState().markRecentStale('__watch-test.md', false)
-  return true
-})()`)
-const sidebarClick = await evaluate(`(async () => {
+  window.__watchDisk.text = ${JSON.stringify(V4)}
   const item = [...document.querySelectorAll('.sidebar-file-item')].find((el) => el.innerText.includes('__watch-test.md'))
   const btn = item && item.querySelector('button')
   btn && btn.click()
@@ -266,6 +273,31 @@ const cached = await evaluate(`(async () => {
 results.push(['没有可复读来源 → 明确标注「显示的是缓存内容」',
   cached.clicked && cached.notice === 'cached' && cached.bar.includes('缓存的内容'),
   JSON.stringify(cached)])
+
+// —— 场景 7：谁都不点、不切窗口，只等页面自己轮询（用户报的那个场景）——
+const P1 = '# 轮询前\n'
+const P2 = '# 后台改完，没切窗口\n'
+await evaluate(`(() => {
+  window.__watchDisk.text = ${JSON.stringify(P1)}
+  const store = window.__mrStore
+  const handle = {
+    kind: 'file', name: '__poll-test.md',
+    getFile: async () => new File([window.__watchDisk.text], '__poll-test.md', { lastModified: Date.now() }),
+  }
+  store.getState().openFile('__poll-test.md', window.__watchDisk.text, handle)
+  return true
+})()`)
+await sleep(300)
+await evaluate(`(() => { window.__watchDisk.text = ${JSON.stringify(P2)}; return true })()`)
+await sleep(4200) // 不派发 focus、不改可见性，等 3s 轮询自己跑
+const polled = await evaluate(`(() => {
+  const s = window.__mrStore.getState()
+  const bar = document.querySelector('[role=status]')
+  return { content: s.content, dirty: s.isDirty, notice: s.fileNotice && s.fileNotice.kind, bar: bar ? bar.innerText : '' }
+})()`)
+results.push(['不切窗口、只等轮询 → 自己刷新并提示（后台改文件场景）',
+  polled.content === P2 && polled.notice === 'updated' && polled.bar.includes('已刷新为最新'),
+  JSON.stringify(polled)])
 
 console.log('\n===== 验收结果 =====')
 for (const [name, ok, detail] of results) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}\n      ${detail}`)

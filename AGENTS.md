@@ -27,6 +27,6 @@
 
 - mermaid 必须在 `src/components/Preview.tsx` 的 `pre` 层拦截，放 `code` 层会把组件塞进 `<pre>`（非法结构）
 - 本地图片只能靠 File System Access 的**目录句柄**解析，单文件句柄拿不到父目录；单文件打开时只给占位卡
-- 「内容是不是过时」只认 store 里的 `diskBaseline`（上次读到/保存到的磁盘内容），判定逻辑在 `src/lib/diskChange.ts`；不要拿最近文件的 localStorage 缓存去比，那份缓存只在「没法读磁盘」时兜底显示。自动刷新只在 `dirty === false` 时发生，有未保存改动一律走冲突提示，不允许静默覆盖
+- 「内容是不是过时」只认 store 里的 `diskBaseline`（上次读到/保存到的磁盘内容），判定逻辑在 `src/lib/diskChange.ts`；不要拿最近文件的 localStorage 缓存去比，那份缓存只在「没法读磁盘」时兜底显示。自动刷新只在 `dirty === false` 时发生，有未保存改动一律走冲突提示，不允许静默覆盖。发现的触发点：`Home.tsx` 里 `window.focus` / `visibilitychange` / `pageshow` + **页面可见时 3s 轮询**（后台脚本改文件时焦点不会变，只靠 focus 会一直停在旧内容）
 
 `.trae/` 被 `.gitignore` 忽略，clone 后需重跑 `~/work/_shared/tools/adopt-project.sh --bridge-only` 恢复 Trae 指针。

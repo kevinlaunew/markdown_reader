@@ -7,6 +7,9 @@ import Editor from '@/components/Editor'
 import Preview, { TocItem } from '@/components/Preview'
 import TocNav from '@/components/TocNav'
 
+/** 页面可见时多久对一次磁盘（毫秒）。比 store 里 1.5s 的节流长，才不会被节流吃掉。 */
+const DISK_CHECK_INTERVAL = 3000
+
 export default function Home() {
   const { viewMode, openFile, restoreRoot } = useStore()
   const [tocItems, setTocItems] = useState<TocItem[]>([])
@@ -16,8 +19,7 @@ export default function Home() {
     void restoreRoot()
   }, [restoreRoot])
 
-  // 回到这个页面就把当前文件跟磁盘对一次：切走再切回来、从别处改完文件，
-  // 都会在这里被发现（没有本地改动就自动刷新，有改动就出冲突提示）。
+  // 把当前文件跟磁盘对一次：没有本地改动就自动刷新，有改动就出冲突提示。
   useEffect(() => {
     const check = () => { void useStore.getState().checkDiskChange() }
     const onVisible = () => {
@@ -26,7 +28,13 @@ export default function Home() {
     window.addEventListener('focus', check)
     window.addEventListener('pageshow', check)
     document.addEventListener('visibilitychange', onVisible)
+    // 只靠 focus 不够：文件可能被后台的编辑器 / 脚本 / Agent 改掉，窗口焦点一直没变，
+    // 那样页面就停在旧内容上。页面可见时每 3s 对一次磁盘（读的是一次几 KB 的文本）。
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') check()
+    }, DISK_CHECK_INTERVAL)
     return () => {
+      window.clearInterval(timer)
       window.removeEventListener('focus', check)
       window.removeEventListener('pageshow', check)
       document.removeEventListener('visibilitychange', onVisible)
