@@ -1,32 +1,14 @@
 import { FileText, Clock, PanelLeftClose, X } from 'lucide-react'
 import { useStore, RecentFile } from '@/store/useStore'
-import { classifyReadError, readFileByPath } from '@/lib/folder'
 
 export default function Sidebar() {
   const {
-    sidebarOpen, toggleSidebar, recentFiles, openFile, fileName, removeRecentFile,
-    rootHandle, openFromFolder, markRecentStale, setFileNotice,
+    sidebarOpen, toggleSidebar, recentFiles, fileName, removeRecentFile, openRecentFile,
   } = useStore()
 
-  const handleOpenRecent = async (file: RecentFile) => {
-    // 没有路径或没有授权目录：只能开缓存，谈不上「失效」，不标记也不提示
-    if (!file.relPath || !rootHandle) {
-      openFile(file.name, file.content, null)
-      return
-    }
-    try {
-      const text = await readFileByPath(rootHandle, file.relPath)
-      openFromFolder(rootHandle, file.relPath, text)
-      // 读成功即清掉旧标记，用户能看出文件放回来了
-      if (file.stale) markRecentStale(file.name, false)
-    } catch (error) {
-      const failure = classifyReadError(error)
-      // 打开缓存副本，先把内容保住，再告诉用户这份不是磁盘上的
-      openFile(file.name, file.content, null)
-      if (failure === 'stale') markRecentStale(file.name, true)
-      setFileNotice({ kind: failure === 'stale' ? 'stale' : 'unreadable', name: file.name })
-      if (failure === 'other') console.warn('[最近文件] 读取失败', error)
-    }
+  const handleOpenRecent = (file: RecentFile) => {
+    // 以磁盘为准：有可复读来源就重新读一遍，读不到才退回缓存并给出提示
+    void openRecentFile(file)
   }
 
   const handleCloseRecent = (file: RecentFile) => {
@@ -65,7 +47,7 @@ export default function Sidebar() {
           <div className="text-center text-[#6c7086] text-xs py-6">暂无最近文件</div>
         ) : (
           recentFiles.map((file) => {
-            const active = fileName === file.name
+            const active = fileName === file.name || (!!file.relPath && fileName === file.relPath)
             const stale = file.stale === true
             return (
               <div

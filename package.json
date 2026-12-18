@@ -8,7 +8,9 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "check": "tsc -b --noEmit"
+    "check": "tsc -b --noEmit",
+    "test": "node --test scripts/test-disk-change.ts",
+    "verify:disk": "node scripts/verify-disk-refresh.mjs"
   },
   "dependencies": {
     "@codemirror/lang-javascript": "^6.2.0",

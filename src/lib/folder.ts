@@ -53,11 +53,11 @@ export function baseName(path: string) {
   return path.split('/').pop() || path
 }
 
-/** 按相对路径读文件内容（用于「最近文件」按路径重新读取）。 */
-export async function readFileByPath(
+/** 按相对路径拿到 File 对象（要 lastModified 时用这个，不然只能拿到文本）。 */
+export async function getFileByPath(
   root: FileSystemDirectoryHandle,
   relPath: string,
-): Promise<string> {
+): Promise<File> {
   const segments = relPath.split('/').filter(Boolean)
   if (segments.length === 0) throw new Error('路径为空')
   let dir = root
@@ -65,7 +65,15 @@ export async function readFileByPath(
     dir = await dir.getDirectoryHandle(segments[i])
   }
   const handle = await dir.getFileHandle(segments[segments.length - 1])
-  return (await handle.getFile()).text()
+  return handle.getFile()
+}
+
+/** 按相对路径读文件内容（用于「最近文件」按路径重新读取）。 */
+export async function readFileByPath(
+  root: FileSystemDirectoryHandle,
+  relPath: string,
+): Promise<string> {
+  return (await getFileByPath(root, relPath)).text()
 }
 
 /**

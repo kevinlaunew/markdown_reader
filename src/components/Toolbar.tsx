@@ -14,7 +14,7 @@ const viewModes: { mode: ViewMode; icon: typeof Columns2; label: string }[] = [
 
 export default function Toolbar() {
   const { viewMode, setViewMode, sidebarOpen, toggleSidebar, tocOpen, toggleToc } = useStore()
-  const { fileName, content, fileHandle, isDirty, setFileName, setFileHandle, setDirty, openFile, newFile, openFolder } = useStore()
+  const { fileName, content, fileHandle, isDirty, setFileName, setFileHandle, openFile, newFile, openFolder } = useStore()
   const { rootPermission, savedRootName, rootHandle, grantRoot } = useStore()
 
   const handleOpen = useCallback(async () => {
@@ -56,9 +56,11 @@ export default function Toolbar() {
       const writable = await handle.createWritable()
       await writable.write(content)
       await writable.close()
-      setDirty(false)
+      // 刚写下去的就是磁盘基线，之后判断「是否过时」以它为准
+      const saved = await handle.getFile()
+      useStore.getState().markSaved(content, saved.lastModified)
     } catch { /* cancelled */ }
-  }, [fileHandle, fileName, content, setFileHandle, setFileName, setDirty])
+  }, [fileHandle, fileName, content, setFileHandle, setFileName])
 
   const [exportMenuOpen, setExportMenuOpen] = useState(false)
   const [exporting, setExporting] = useState<ExportFormat | null>(null)

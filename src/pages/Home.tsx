@@ -16,6 +16,23 @@ export default function Home() {
     void restoreRoot()
   }, [restoreRoot])
 
+  // 回到这个页面就把当前文件跟磁盘对一次：切走再切回来、从别处改完文件，
+  // 都会在这里被发现（没有本地改动就自动刷新，有改动就出冲突提示）。
+  useEffect(() => {
+    const check = () => { void useStore.getState().checkDiskChange() }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') check()
+    }
+    window.addEventListener('focus', check)
+    window.addEventListener('pageshow', check)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.removeEventListener('focus', check)
+      window.removeEventListener('pageshow', check)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [])
+
   const handleTocUpdate = useCallback((items: TocItem[]) => {
     setTocItems(items)
   }, [])

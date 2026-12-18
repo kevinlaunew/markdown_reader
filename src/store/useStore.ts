@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import { findFileByContent } from '@/lib/folder'
+import { baseName, classifyReadError, findFileByContent, getFileByPath, ReadFailure } from '@/lib/folder'
+import { compareDisk, DiskSnapshot } from '@/lib/diskChange'
 import {
   clearRootHandle, loadRootHandle, queryRootPermission, requestRootPermission, saveRootHandle,
 } from '@/lib/handleStore'
@@ -17,10 +18,22 @@ export interface RecentFile {
   stale?: boolean
 }
 
-export type FileNoticeKind = 'stale' | 'unreadable'
+export type FileNoticeKind = 'updated' | 'conflict' | 'stale' | 'unreadable' | 'cached'
 export interface FileNotice {
   kind: FileNoticeKind
   name: string
+}
+
+/** 一次读磁盘的结果：拿到 snapshot 就是成功，否则 failure 说明为什么读不到 */
+interface DiskRead {
+  snapshot?: DiskSnapshot
+  failure?: ReadFailure | 'nosource'
+}
+
+interface DiskSource {
+  fileHandle: FileSystemFileHandle | null
+  rootHandle: FileSystemDirectoryHandle | null
+  relPath: string | null
 }
 
 interface AppState {
@@ -29,6 +42,12 @@ interface AppState {
   content: string
   fileHandle: FileSystemFileHandle | null
   isDirty: boolean
+
+  // 磁盘基线：判断「编辑器里的内容是不是已经过时」只认它
+  diskBaseline: string | null
+  diskMtime: number | null
+  /** 冲突时暂存磁盘新版本，等用户在提示条上点「用磁盘版本覆盖」 */
+  pendingDisk: DiskSnapshot | null
 
   // 资源根目录：只有「打开文件夹」才有，用来解析 md 里的相对图片
   rootHandle: FileSystemDirectoryHandle | null
@@ -60,17 +79,32 @@ interface AppState {
   addRecentFile: (name: string, content: string, relPath?: string) => void
   removeRecentFile: (name: string) => void
   markRecentStale: (name: string, stale: boolean) => void
+  showNotice: (notice: FileNotice | null) => void
   setFileNotice: (notice: FileNotice | null) => void
+  dismissNotice: () => void
   openFile: (name: string, content: string, handle: FileSystemFileHandle | null) => void
   restoreRoot: () => Promise<void>
   grantRoot: () => Promise<void>
   openFolder: (handle: FileSystemDirectoryHandle) => void
-  openFromFolder: (handle: FileSystemDirectoryHandle, relPath: string, content: string) => void
+  openFromFolder: (handle: FileSystemDirectoryHandle, relPath: string, content: string, mtime?: number) => void
   closeFolder: () => void
   newFile: () => void
+  /** 保存成功后把基线挪到刚写下去的内容 */
+  markSaved: (text: string, mtime: number | null) => void
+  /** 对一次磁盘读取做判定：没过时就静默，过了就刷新或提示 */
+  checkDiskChange: (force?: boolean) => Promise<void>
+  /** 用磁盘版本覆盖编辑器（冲突时由用户点按钮触发） */
+  reloadFromDisk: () => Promise<void>
+  /** 保留本地改动，把基线挪到磁盘现状，之后不再反复提示 */
+  keepLocalEdits: () => void
+  /** 「最近文件」点击入口：有可复读来源就以磁盘为准 */
+  openRecentFile: (file: RecentFile) => Promise<void>
 }
 
 const MAX_RECENT = 10
+/** 聚焦 / 切标签页会连着触发多次，1.5s 内只查一次磁盘 */
+const CHECK_MIN_INTERVAL = 1500
+let lastDiskCheck = 0
 
 const loadRecentFiles = (): RecentFile[] => {
   try {
@@ -87,11 +121,40 @@ const saveRecentFiles = (files: RecentFile[]) => {
   } catch { /* ignore */ }
 }
 
+/** 从磁盘读一份快照。句柄优先（单文件打开的路径），其次是「已授权文件夹 + 相对路径」。 */
+async function readDisk(source: DiskSource): Promise<DiskRead> {
+  try {
+    if (source.fileHandle) {
+      const file = await source.fileHandle.getFile()
+      return { snapshot: { text: await file.text(), lastModified: file.lastModified } }
+    }
+    if (source.rootHandle && source.relPath) {
+      const file = await getFileByPath(source.rootHandle, source.relPath)
+      return { snapshot: { text: await file.text(), lastModified: file.lastModified } }
+    }
+    return { failure: 'nosource' }
+  } catch (error) {
+    return { failure: classifyReadError(error) }
+  }
+}
+
+/** 最近文件里的这一条，是不是当前正在看的那份文档 */
+function isCurrentDocument(state: AppState, file: RecentFile): boolean {
+  if (!state.fileName) return false
+  if (file.relPath) {
+    return state.fileName === file.relPath || (!!state.relPath && state.relPath === file.relPath)
+  }
+  return state.fileName === file.name
+}
+
 export const useStore = create<AppState>((set, get) => ({
   fileName: null,
   content: '',
   fileHandle: null,
   isDirty: false,
+  diskBaseline: null,
+  diskMtime: null,
+  pendingDisk: null,
   rootHandle: null,
   rootName: null,
   relPath: null,
@@ -120,11 +183,13 @@ export const useStore = create<AppState>((set, get) => ({
   },
 
   removeRecentFile: (name) => {
-    const updated = get().recentFiles.filter((f) => f.name !== name)
+    const state = get()
+    const target = state.recentFiles.find((f) => f.name === name)
+    const updated = state.recentFiles.filter((f) => f.name !== name)
     saveRecentFiles(updated)
-    const notice = get().fileNotice
-    // 关掉的正好是当前打开的文件，就一并把编辑器清空
-    if (get().fileName === name) {
+    const notice = state.fileNotice
+    // 关掉的正好是当前打开的文件（文件夹打开时 fileName 是相对路径），就一并把编辑器清空
+    if (target && isCurrentDocument(state, target)) {
       set({
         recentFiles: updated,
         fileName: null,
@@ -132,6 +197,9 @@ export const useStore = create<AppState>((set, get) => ({
         fileHandle: null,
         isDirty: false,
         relPath: null,
+        diskBaseline: null,
+        diskMtime: null,
+        pendingDisk: null,
         fileNotice: notice?.name === name ? null : notice,
       })
     } else {
@@ -145,7 +213,17 @@ export const useStore = create<AppState>((set, get) => ({
     set({ recentFiles: updated })
   },
 
+  // 同一条提示反复触发时不要重渲染
+  showNotice: (notice) => {
+    const current = get().fileNotice
+    if (notice && current && current.kind === notice.kind && current.name === notice.name) return
+    if (!notice && !current) return
+    set({ fileNotice: notice })
+  },
+
   setFileNotice: (notice) => set({ fileNotice: notice }),
+
+  dismissNotice: () => set({ fileNotice: null }),
 
   openFile: (name, content, handle) => {
     set({
@@ -154,6 +232,10 @@ export const useStore = create<AppState>((set, get) => ({
       fileHandle: handle,
       isDirty: false,
       relPath: null,
+      // 内容刚才是从磁盘读出来的，它就是基线
+      diskBaseline: content,
+      diskMtime: null,
+      pendingDisk: null,
       fileNotice: null,
     })
     get().addRecentFile(name, content)
@@ -196,7 +278,7 @@ export const useStore = create<AppState>((set, get) => ({
     void saveRootHandle(handle)
   },
 
-  openFromFolder: (handle, relPath, content) => {
+  openFromFolder: (handle, relPath, content, mtime) => {
     set({
       rootHandle: handle,
       rootName: handle.name,
@@ -205,9 +287,12 @@ export const useStore = create<AppState>((set, get) => ({
       content,
       fileHandle: null,
       isDirty: false,
+      diskBaseline: content,
+      diskMtime: mtime ?? null,
+      pendingDisk: null,
       fileNotice: null,
     })
-    get().addRecentFile(relPath.split('/').pop() || relPath, content, relPath)
+    get().addRecentFile(baseName(relPath), content, relPath)
   },
 
   closeFolder: () => {
@@ -222,7 +307,183 @@ export const useStore = create<AppState>((set, get) => ({
       fileHandle: null,
       isDirty: false,
       relPath: null,
+      diskBaseline: null,
+      diskMtime: null,
+      pendingDisk: null,
       fileNotice: null,
     })
+  },
+
+  markSaved: (text, mtime) => {
+    set({
+      content: text,
+      isDirty: false,
+      diskBaseline: text,
+      diskMtime: mtime,
+      pendingDisk: null,
+      fileNotice: null,
+    })
+  },
+
+  checkDiskChange: async (force = false) => {
+    const before = get()
+    if (!before.fileName) return
+    const now = Date.now()
+    if (!force && now - lastDiskCheck < CHECK_MIN_INTERVAL) return
+    lastDiskCheck = now
+
+    const read = await readDisk(before)
+    const state = get()
+    // 读的这段时间里换过文件、保存过或重新对齐过，这次结果不算数
+    if (state.fileName !== before.fileName || state.diskBaseline !== before.diskBaseline) return
+
+    if (!read.snapshot) {
+      const name = baseName(state.fileName || '')
+      if (read.failure === 'stale') {
+        state.markRecentStale(name, true)
+        state.showNotice({ kind: 'stale', name })
+      } else if (read.failure === 'unreadable') {
+        // 读不到磁盘就没法判断新鲜度，也要说出来，不能装作是最新的
+        state.showNotice({ kind: 'unreadable', name })
+      }
+      return
+    }
+
+    const verdict = compareDisk({
+      baseline: state.diskBaseline,
+      editor: state.content,
+      dirty: state.isDirty,
+      disk: read.snapshot.text,
+    })
+
+    if (verdict === 'none') return
+
+    const name = baseName(state.fileName || '')
+    if (verdict === 'conflict') {
+      set({ pendingDisk: read.snapshot })
+      state.showNotice({ kind: 'conflict', name })
+      return
+    }
+
+    // 没有本地改动：直接跟磁盘对齐，再告诉用户刷新过了
+    set({
+      content: read.snapshot.text,
+      isDirty: false,
+      diskBaseline: read.snapshot.text,
+      diskMtime: read.snapshot.lastModified,
+      pendingDisk: null,
+    })
+    state.addRecentFile(name, read.snapshot.text, state.relPath ?? undefined)
+    state.markRecentStale(name, false)
+    state.showNotice({ kind: 'updated', name })
+  },
+
+  reloadFromDisk: async () => {
+    const state = get()
+    if (!state.fileName) return
+    const read: DiskRead = state.pendingDisk
+      ? { snapshot: state.pendingDisk }
+      : await readDisk(state)
+    if (!read.snapshot) return
+
+    const name = baseName(state.fileName)
+    set({
+      content: read.snapshot.text,
+      isDirty: false,
+      diskBaseline: read.snapshot.text,
+      diskMtime: read.snapshot.lastModified,
+      pendingDisk: null,
+    })
+    state.addRecentFile(name, read.snapshot.text, state.relPath ?? undefined)
+    state.markRecentStale(name, false)
+    // 换成磁盘版本，本地改动已被覆盖：提示内容和自动刷新时一致
+    state.showNotice({ kind: 'updated', name })
+  },
+
+  keepLocalEdits: () => {
+    const state = get()
+    const pending = state.pendingDisk
+    if (!pending) {
+      set({ fileNotice: null })
+      return
+    }
+    // 基线挪到磁盘现状：本地改动仍算未保存，但不会每次聚焦都弹冲突
+    set({
+      diskBaseline: pending.text,
+      diskMtime: pending.lastModified,
+      pendingDisk: null,
+      isDirty: state.content !== pending.text,
+    })
+    state.showNotice(null)
+  },
+
+  openRecentFile: async (file) => {
+    const state = get()
+    const same = isCurrentDocument(state, file)
+    // 句柄只在「点的就是当前这份」时可信：别的文件没有句柄可用
+    const source: DiskSource = {
+      fileHandle: same ? state.fileHandle : null,
+      rootHandle: state.rootHandle,
+      relPath: file.relPath ?? (same ? state.relPath : null),
+    }
+    const canRead = !!source.fileHandle || !!(source.rootHandle && source.relPath)
+    const read: DiskRead = canRead ? await readDisk(source) : { failure: 'nosource' }
+
+    if (!read.snapshot) {
+      // 同一份文件、本地还有未保存改动：别拿缓存盖掉它，只报失效
+      if (same && state.isDirty && read.failure === 'stale') {
+        state.markRecentStale(file.name, true)
+        state.showNotice({ kind: 'stale', name: file.name })
+        return
+      }
+      // 读不到磁盘：先把缓存内容给出来，再明确告诉用户这不是磁盘上的
+      state.openFile(file.name, file.content, same ? state.fileHandle : null)
+      if (read.failure === 'stale') {
+        state.markRecentStale(file.name, true)
+        state.showNotice({ kind: 'stale', name: file.name })
+      } else if (read.failure === 'unreadable') {
+        state.showNotice({ kind: 'unreadable', name: file.name })
+      } else {
+        state.showNotice({ kind: 'cached', name: file.name })
+      }
+      return
+    }
+
+    const snapshot = read.snapshot
+
+    if (same) {
+      // 同一份文件再点一次：以磁盘为准，有本地改动就先问
+      const verdict = compareDisk({
+        baseline: state.diskBaseline,
+        editor: state.content,
+        dirty: state.isDirty,
+        disk: snapshot.text,
+      })
+      if (verdict === 'conflict') {
+        set({ pendingDisk: snapshot })
+        state.showNotice({ kind: 'conflict', name: file.name })
+        return
+      }
+      set({
+        content: snapshot.text,
+        isDirty: false,
+        diskBaseline: snapshot.text,
+        diskMtime: snapshot.lastModified,
+        pendingDisk: null,
+      })
+      state.addRecentFile(file.name, snapshot.text, file.relPath)
+      state.showNotice(verdict === 'updated' ? { kind: 'updated', name: file.name } : null)
+      return
+    }
+
+    if (file.relPath && state.rootHandle) {
+      state.openFromFolder(state.rootHandle, file.relPath, snapshot.text, snapshot.lastModified)
+      state.markRecentStale(file.name, false)
+      return
+    }
+
+    // 单文件：手上有句柄就用句柄（这份文件还能继续被监视）
+    state.openFile(file.name, snapshot.text, source.fileHandle)
+    set({ diskMtime: snapshot.lastModified })
   },
 }))
