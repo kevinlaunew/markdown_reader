@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { baseName, classifyReadError, findFileByContent, getFileByPath, ReadFailure } from '@/lib/folder'
-import { compareDisk, DiskSnapshot } from '@/lib/diskChange'
+import { compareDisk, DiskSnapshot, isNoticeSuppressed, noticeKey } from '@/lib/diskChange'
 import {
   clearRootHandle, loadRootHandle, queryRootPermission, requestRootPermission, saveRootHandle,
 } from '@/lib/handleStore'
@@ -67,6 +67,8 @@ interface AppState {
   recentFiles: RecentFile[]
   /** 当前文档上方的提示条，切换文件即清空，不持久化 */
   fileNotice: FileNotice | null
+  /** 已经按过「知道了」的那条提示；定时检查据此不再重复弹，读到磁盘后自动清除 */
+  suppressedNotice: string | null
 
   // 操作
   setContent: (content: string) => void
@@ -123,19 +125,26 @@ const saveRecentFiles = (files: RecentFile[]) => {
 
 /** 从磁盘读一份快照。句柄优先（单文件打开的路径），其次是「已授权文件夹 + 相对路径」。 */
 async function readDisk(source: DiskSource): Promise<DiskRead> {
-  try {
-    if (source.fileHandle) {
+  if (source.fileHandle) {
+    try {
       const file = await source.fileHandle.getFile()
       return { snapshot: { text: await file.text(), lastModified: file.lastModified } }
+    } catch (error) {
+      // 编辑器「原子保存」（写临时文件再改名）会让单文件句柄指向一个已经不存在的 inode，
+      // 此后每次读都抛 NotFoundError——文件其实还在。只要这份文件属于已授权文件夹，
+      // 就按路径重新找一次，别把「刚被改过」误报成「已失效」。
+      if (!(source.rootHandle && source.relPath)) return { failure: classifyReadError(error) }
     }
-    if (source.rootHandle && source.relPath) {
+  }
+  if (source.rootHandle && source.relPath) {
+    try {
       const file = await getFileByPath(source.rootHandle, source.relPath)
       return { snapshot: { text: await file.text(), lastModified: file.lastModified } }
+    } catch (error) {
+      return { failure: classifyReadError(error) }
     }
-    return { failure: 'nosource' }
-  } catch (error) {
-    return { failure: classifyReadError(error) }
   }
+  return { failure: 'nosource' }
 }
 
 /** 最近文件里的这一条，是不是当前正在看的那份文档 */
@@ -165,6 +174,7 @@ export const useStore = create<AppState>((set, get) => ({
   tocOpen: false,
   recentFiles: loadRecentFiles(),
   fileNotice: null,
+  suppressedNotice: null,
 
   setContent: (content) => set({ content, isDirty: true }),
   setFileName: (name) => set({ fileName: name }),
@@ -223,7 +233,11 @@ export const useStore = create<AppState>((set, get) => ({
 
   setFileNotice: (notice) => set({ fileNotice: notice }),
 
-  dismissNotice: () => set({ fileNotice: null }),
+  dismissNotice: () => {
+    const current = get().fileNotice
+    // 记下按掉的是哪条：3s 轮询看到同样的失效/读不到时不要再弹回来
+    set({ fileNotice: null, suppressedNotice: current ? noticeKey(current.kind, current.name) : get().suppressedNotice })
+  },
 
   openFile: (name, content, handle) => {
     set({
@@ -236,6 +250,7 @@ export const useStore = create<AppState>((set, get) => ({
       diskBaseline: content,
       diskMtime: null,
       pendingDisk: null,
+      suppressedNotice: null,
       fileNotice: null,
     })
     get().addRecentFile(name, content)
@@ -291,6 +306,7 @@ export const useStore = create<AppState>((set, get) => ({
       diskMtime: mtime ?? null,
       pendingDisk: null,
       fileNotice: null,
+      suppressedNotice: null,
     })
     get().addRecentFile(baseName(relPath), content, relPath)
   },
@@ -311,6 +327,7 @@ export const useStore = create<AppState>((set, get) => ({
       diskMtime: null,
       pendingDisk: null,
       fileNotice: null,
+      suppressedNotice: null,
     })
   },
 
@@ -339,15 +356,19 @@ export const useStore = create<AppState>((set, get) => ({
 
     if (!read.snapshot) {
       const name = baseName(state.fileName || '')
+      // 用户已经按掉过同一条（同原因 + 同文件），定时检查不要每 3s 把它弹回来
+      const quiet = (kind: FileNoticeKind) => isNoticeSuppressed(state.suppressedNotice, kind, name)
       if (read.failure === 'stale') {
         state.markRecentStale(name, true)
-        state.showNotice({ kind: 'stale', name })
+        if (!quiet('stale')) state.showNotice({ kind: 'stale', name })
       } else if (read.failure === 'unreadable') {
         // 读不到磁盘就没法判断新鲜度，也要说出来，不能装作是最新的
-        state.showNotice({ kind: 'unreadable', name })
+        if (!quiet('unreadable')) state.showNotice({ kind: 'unreadable', name })
       }
       return
     }
+    // 又能读到磁盘了：之前按掉的那条失效提示作废，下次真失效要能重新提示
+    if (state.suppressedNotice) set({ suppressedNotice: null })
 
     const verdict = compareDisk({
       baseline: state.diskBaseline,

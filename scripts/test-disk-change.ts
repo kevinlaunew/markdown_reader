@@ -3,7 +3,7 @@
 // 起因：看 md 时文件被外部更新，再切回来没有任何「已更新 / 已过时」提示。
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { compareDisk } from '../src/lib/diskChange.ts'
+import { compareDisk, isNoticeSuppressed, noticeKey } from '../src/lib/diskChange.ts'
 
 const OLD = '# 旧内容\n'
 const NEW = '# 新内容\n'
@@ -77,4 +77,14 @@ test('readFileByPath 仍返回文本（旧调用点不变）', async () => {
 test('路径不存在时抛 NotFoundError（上层据此判「已失效」）', async () => {
   const root = fakeRoot({ 'a/b/c.md': '# c\n' })
   await assert.rejects(() => getFileByPath(root, 'a/gone.md'), (e: Error & { name?: string }) => e.name === 'NotFoundError')
+})
+
+test('「知道了」按掉的提示按 kind+文件名 记住，不会被定时检查弹回来', () => {
+  const key = noticeKey('stale', 'note.md')
+  assert.equal(key, 'stale:note.md')
+  assert.equal(isNoticeSuppressed(key, 'stale', 'note.md'), true)
+  // 换了原因或换了文件都要重新提示
+  assert.equal(isNoticeSuppressed(key, 'unreadable', 'note.md'), false)
+  assert.equal(isNoticeSuppressed(key, 'stale', 'other.md'), false)
+  assert.equal(isNoticeSuppressed(null, 'stale', 'note.md'), false)
 })

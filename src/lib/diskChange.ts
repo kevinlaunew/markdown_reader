@@ -36,3 +36,15 @@ export function compareDisk(input: DiskComparison): DiskChangeVerdict {
   if (!dirty && editor === baseline) return 'updated'
   return 'conflict'
 }
+
+/**
+ * 「知道了」按下去的提示不该被定时检查反复弹回来。
+ * 键只由 kind + 文件名组成：磁盘重新变得可读（或换了文件）就该清掉，之后新的失效要能再提示。
+ */
+export function noticeKey(kind: string, name: string): string {
+  return `${kind}:${name}`
+}
+
+export function isNoticeSuppressed(suppressed: string | null, kind: string, name: string): boolean {
+  return suppressed !== null && suppressed === noticeKey(kind, name)
+}

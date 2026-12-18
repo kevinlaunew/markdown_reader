@@ -1,8 +1,14 @@
 // 验收脚本（headless Chrome + CDP）：验证「文件在磁盘上被改过，回到页面能被发现」
 // 用法：npm run verify:disk
 // 前提：dev 容器在 http://localhost:8080 跑着（docker compose -f docker-compose.dev.yml up -d）
-// 覆盖七种情况：聚焦自动刷新、冲突不覆盖、点按钮才覆盖、侧栏点开同一文件、文件被删失效、
-// 无来源缓存提示、保存后基线跟上、以及「谁都不点只等轮询」（后台改文件的真实场景）
+// 覆盖：聚焦自动刷新、冲突不覆盖、点按钮才覆盖、侧栏点开同一文件、文件被删失效、无来源缓存提示、
+// 保存后基线跟上、「谁都不点只等轮询」、目录授权模式（真 FileSystemDirectoryHandle）后台写盘、
+// 目录模式文件被删后重建（原子保存）、页面隐藏时不轮询、冲突点「保留我的修改」后不再复弹、
+// 失效点「知道了」后不再复弹。
+//
+// 关于「真实目录」：浏览器目录选择器无法脚本化，场景 8–9 用同源 OPFS 目录句柄——它和用户授权的文件夹
+// 是同一个 FileSystemDirectoryHandle 类型，走完全一样的 getFileByPath 代码路径；写入由页面内 Worker
+// （独立 JS 上下文，不是应用自己保存）完成，等价于「应用之外的东西改了盘」。
 //
 // 注意：必须拿到「应用自己加载的那个 store 模块」。dev 下 Vite 会给被 HMR 失效过的模块加 ?t= 查询串，
 // 直接 import '/src/store/useStore.ts' 会拿到另一个实例（状态不共享，测试就变成自欺欺人）。
@@ -298,6 +304,181 @@ const polled = await evaluate(`(() => {
 results.push(['不切窗口、只等轮询 → 自己刷新并提示（后台改文件场景）',
   polled.content === P2 && polled.notice === 'updated' && polled.bar.includes('已刷新为最新'),
   JSON.stringify(polled)])
+
+// —— 场景 8：目录授权模式（真 FileSystemDirectoryHandle）+ 另一个上下文写盘，不切窗口 ——
+// 用户最可能的用法：授权一个文件夹 → 点 md 看 → 后台编辑器改。
+const WORKER_SRC = `self.onmessage = async (e) => {
+  try {
+    const root = await navigator.storage.getDirectory()
+    const docs = await root.getDirectoryHandle('docs', { create: true })
+    if (e.data.mode === 'replace') { try { await docs.removeEntry('note.md') } catch (err) {} }
+    const fh = await docs.getFileHandle('note.md', { create: true })
+    const w = await fh.createWritable()
+    await w.write(e.data.text)
+    await w.close()
+    self.postMessage('ok')
+  } catch (err) { self.postMessage('err:' + err) }
+}`
+
+async function writeOutsideApp(text, mode = 'overwrite') {
+  return evaluate(`(async () => {
+    const src = ${JSON.stringify(WORKER_SRC)}
+    const worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })))
+    const res = await new Promise((resolve) => {
+      worker.onmessage = (ev) => resolve(ev.data)
+      worker.postMessage({ text: ${JSON.stringify(text)}, mode: ${JSON.stringify(mode)} })
+    })
+    worker.terminate()
+    return res
+  })()`)
+}
+
+const snapshot = () => evaluate(`(() => {
+  const s = window.__mrStore.getState()
+  const bar = document.querySelector('[role=status]')
+  return { content: s.content, dirty: s.isDirty, notice: s.fileNotice && s.fileNotice.kind,
+    bar: bar ? bar.innerText : '', fileName: s.fileName,
+    buttons: bar ? [...bar.querySelectorAll('button')].map((b) => b.innerText.trim()) : [] }
+})()`)
+
+const D1 = '# 目录版 第一版\n'
+const D2 = '# 目录版 第二版（后台写的）\n'
+const D3 = '# 目录版 第三版（删了重建）\n'
+const D4 = '# 目录版 第四版（隐藏期间写的）\n'
+
+const dirSetup = await evaluate(`(async () => {
+  const root = await navigator.storage.getDirectory()
+  try { await root.removeEntry('docs', { recursive: true }) } catch (err) {}
+  const docs = await root.getDirectoryHandle('docs', { create: true })
+  const fh = await docs.getFileHandle('note.md', { create: true })
+  const w = await fh.createWritable()
+  await w.write(${JSON.stringify(D1)})
+  await w.close()
+  window.__mrStore.getState().openFromFolder(root, 'docs/note.md', ${JSON.stringify(D1)})
+  return { ok: true, kind: root.kind, name: root.name }
+})()`)
+await sleep(300)
+const writeA = await writeOutsideApp(D2)
+await sleep(4300)
+const dirPoll = await snapshot()
+results.push(['目录授权模式（真 FSA 目录句柄）+ 后台写盘、不切窗口 → 3s 内自己刷新',
+  dirSetup.kind === 'directory' && writeA === 'ok' && dirPoll.content === D2
+  && dirPoll.notice === 'updated' && dirPoll.bar.includes('已刷新为最新'),
+  JSON.stringify({ dirSetup, writeA, dirPoll })])
+
+// —— 场景 9：目录模式下文件被「删掉再重建」（原子保存 / vim 换文件）——
+const writeB = await writeOutsideApp(D3, 'replace')
+await sleep(4300)
+const replaced = await snapshot()
+results.push(['目录模式文件被删后重建（原子保存）→ 认作已更新，不误报失效',
+  writeB === 'ok' && replaced.content === D3 && replaced.notice === 'updated'
+  && replaced.bar.includes('已刷新为最新'),
+  JSON.stringify({ writeB, replaced })])
+
+// —— 场景 10：页面隐藏时不轮询；回到可见立刻查一次 ——
+await evaluate(`(() => {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+  return document.visibilityState
+})()`)
+const writeC = await writeOutsideApp(D4)
+await sleep(4000)
+const whileHidden = await snapshot()
+await evaluate(`(() => {
+  delete document.visibilityState
+  document.dispatchEvent(new Event('visibilitychange'))
+  return document.visibilityState
+})()`)
+await sleep(1200)
+const afterShow = await snapshot()
+results.push(['页面隐藏时不轮询、回到可见立刻刷新（不白烧 CPU，回来也不漏）',
+  writeC === 'ok' && whileHidden.content === D3 && afterShow.content === D4
+  && afterShow.notice === 'updated',
+  JSON.stringify({ writeC, whileHidden: whileHidden.content, afterShow: { content: afterShow.content, notice: afterShow.notice } })])
+
+// —— 场景 11：冲突条点「保留我的修改」后，3s 轮询不再反复弹冲突 ——
+const LOCAL2 = '# 我本地写的第二段\n'
+const D5 = '# 目录版 第五版\n'
+await evaluate(`window.__mrStore.getState().setContent(${JSON.stringify(LOCAL2)}); true`)
+const writeD = await writeOutsideApp(D5)
+await sleep(4300)
+const conflictAgain = await snapshot()
+await evaluate(`(() => {
+  const bar = document.querySelector('[role=status]')
+  const btn = bar && [...bar.querySelectorAll('button')].find((b) => b.innerText.includes('保留我的修改'))
+  btn && btn.click()
+  return !!btn
+})()`)
+await sleep(4500)
+const afterKeep = await snapshot()
+results.push(['冲突点「保留我的修改」后，轮询不再反复弹冲突、本地改动不丢',
+  writeD === 'ok' && conflictAgain.notice === 'conflict' && conflictAgain.content === LOCAL2
+  && afterKeep.notice === null && afterKeep.content === LOCAL2 && afterKeep.dirty === true,
+  JSON.stringify({ conflictAgain: { notice: conflictAgain.notice, content: conflictAgain.content },
+    afterKeep: { notice: afterKeep.notice, content: afterKeep.content, dirty: afterKeep.dirty } })])
+
+// —— 场景 12：失效提示点「知道了」后，3s 轮询不再把它弹回来 ——
+await evaluate(`(() => {
+  const s = window.__mrStore.getState()
+  window.__mrStore.setState({
+    fileHandle: { kind: 'file', name: 'note.md', getFile: async () => { const e = new Error('gone'); e.name = 'NotFoundError'; throw e } },
+    rootHandle: null,
+    relPath: null,
+    diskBaseline: s.content,
+  })
+  return true
+})()`)
+await sleep(4300)
+const staleShown = await snapshot()
+const dismissed = await evaluate(`(() => {
+  const bar = document.querySelector('[role=status]')
+  const btn = bar && [...bar.querySelectorAll('button')].find((b) => b.innerText.includes('知道了'))
+  btn && btn.click()
+  return !!btn
+})()`)
+await sleep(4500)
+const afterDismiss = await snapshot()
+results.push(['失效提示点「知道了」后，轮询不再反复弹回来（读错误也不该打断轮询）',
+  staleShown.notice === 'stale' && dismissed && afterDismiss.notice === null,
+  JSON.stringify({ staleShown: staleShown.notice, dismissed,
+    afterDismiss: { notice: afterDismiss.notice, bar: afterDismiss.bar } })])
+
+
+// —— 场景 13：单文件句柄被「原子保存」弄失效、但文件在已授权文件夹里 → 按路径读回 ——
+// 编辑器写临时文件再改名（vim 默认、很多工具都这样）会让旧句柄指向不存在的 inode，
+// 以前这种情况会被误报成「已失效」，之后再也不刷新。
+const D6 = '# 目录版 第六版\n'
+const D7 = '# 目录版 第七版（原子保存后的新文件）\n'
+await evaluate(`(async () => {
+  const root = await navigator.storage.getDirectory()
+  const docs = await root.getDirectoryHandle('docs')
+  const fh = await docs.getFileHandle('note.md')
+  const w = await fh.createWritable()
+  await w.write(${JSON.stringify(D6)})
+  await w.close()
+  window.__mrStore.setState({
+    fileName: 'docs/note.md',
+    content: ${JSON.stringify(D6)},
+    isDirty: false,
+    diskBaseline: ${JSON.stringify(D6)},
+    fileNotice: null,
+    suppressedNotice: null,
+    pendingDisk: null,
+    rootHandle: root,
+    relPath: 'docs/note.md',
+    fileHandle: { kind: 'file', name: 'note.md',
+      getFile: async () => { const e = new Error('gone'); e.name = 'NotFoundError'; throw e } },
+  })
+  return true
+})()`)
+await sleep(300)
+const writeE = await writeOutsideApp(D7, 'replace')
+await sleep(4300)
+const fallback = await snapshot()
+results.push(['单文件句柄被原子保存弄失效、但文件在已授权文件夹 → 按路径读回，认作已更新',
+  writeE === 'ok' && fallback.content === D7 && fallback.notice === 'updated'
+  && fallback.bar.includes('已刷新为最新'),
+  JSON.stringify({ writeE, fallback })])
+
 
 console.log('\n===== 验收结果 =====')
 for (const [name, ok, detail] of results) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}\n      ${detail}`)
