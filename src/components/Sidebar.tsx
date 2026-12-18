@@ -3,12 +3,13 @@ import {
   FileText, Clock, PanelLeftClose, FolderTree, RefreshCw, X, Loader2,
 } from 'lucide-react'
 import { useStore, RecentFile } from '@/store/useStore'
-import { listMarkdownFiles, indentLevel, type FolderDoc } from '@/lib/folder'
+import { listMarkdownFiles, readFileByPath, indentLevel, type FolderDoc } from '@/lib/folder'
 
 export default function Sidebar() {
   const {
     sidebarOpen, toggleSidebar, recentFiles, openFile, fileName, removeRecentFile,
     rootHandle, rootName, relPath, openFromFolder, closeFolder, setFileHandle,
+    rootPermission, savedRootName, grantRoot,
   } = useStore()
 
   const [folderDocs, setFolderDocs] = useState<FolderDoc[]>([])
@@ -35,8 +36,20 @@ export default function Sidebar() {
     refreshFolder()
   }, [refreshFolder])
 
-  const handleOpenRecent = (file: RecentFile) => {
+  const handleOpenRecent = async (file: RecentFile) => {
+    // 记住过路径就直接按路径重读，图片跟着出来；读不到再退回缓存内容
+    if (file.relPath && rootHandle) {
+      try {
+        const text = await readFileByPath(rootHandle, file.relPath)
+        openFromFolder(rootHandle, file.relPath, text)
+        return
+      } catch { /* 文件被移动或删掉 */ }
+    }
     openFile(file.name, file.content, null)
+  }
+
+  const handleGrantRoot = async () => {
+    await grantRoot()
   }
 
   const handleCloseRecent = (file: RecentFile) => {
@@ -78,6 +91,18 @@ export default function Sidebar() {
       </div>
 
       <div className="sidebar-content">
+        {rootPermission === 'prompt' && savedRootName && !rootHandle && (
+          <div className="folder-bar mb-2">
+            <FolderTree size={13} className="shrink-0 text-[#f9e2af]" />
+            <span className="flex-1 min-w-0 truncate text-[11px] text-[#a6adc8]" title={savedRootName}>
+              上次的文件夹：{savedRootName}
+            </span>
+            <button className="sidebar-grant-btn" onClick={handleGrantRoot} title="点击允许读取这个文件夹">
+              允许访问
+            </button>
+          </div>
+        )}
+
         {rootName && (
           <div className="mb-2">
             <div className="folder-bar">

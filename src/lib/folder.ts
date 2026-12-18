@@ -52,3 +52,41 @@ export function indentLevel(path: string) {
 export function baseName(path: string) {
   return path.split('/').pop() || path
 }
+
+/** 按相对路径读文件内容（用于「最近文件」按路径重新读取）。 */
+export async function readFileByPath(
+  root: FileSystemDirectoryHandle,
+  relPath: string,
+): Promise<string> {
+  const segments = relPath.split('/').filter(Boolean)
+  if (segments.length === 0) throw new Error('路径为空')
+  let dir = root
+  for (let i = 0; i < segments.length - 1; i++) {
+    dir = await dir.getDirectoryHandle(segments[i])
+  }
+  const handle = await dir.getFileHandle(segments[segments.length - 1])
+  return (await handle.getFile()).text()
+}
+
+/**
+ * 在已授权的文件夹里找「这个 md」的相对路径：
+ * 先按文件名筛，再用内容比对；只有唯一命中才返回，避免同名文件认错。
+ */
+export async function findFileByContent(
+  root: FileSystemDirectoryHandle,
+  name: string,
+  content: string,
+): Promise<string | null> {
+  const docs = await listMarkdownFiles(root)
+  const sameName = docs.filter((doc) => doc.name === name)
+  if (sameName.length === 0) return null
+  for (const doc of sameName) {
+    try {
+      const text = await (await doc.handle.getFile()).text()
+      if (text === content) return doc.path
+    } catch {
+      /* 读不了就跳过 */
+    }
+  }
+  return sameName.length === 1 ? sameName[0].path : null
+}

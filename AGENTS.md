@@ -21,7 +21,9 @@
 - 容器（发版）：`docker compose up -d --build`；镜像与容器名都是 `markdown_reader-markdown-reader`，宿主 8080 → 容器 80
 - Docker Hub 会卡在 `load metadata for docker.io/library/...`：先从 `docker.m.daocloud.io/library/<镜像>` 拉下来、`docker tag` 成本地名，再 `docker compose build --pull=false`
 
-两处非显而易见的渲染约束，改之前先读：
+本地图片：md 里的相对路径只能靠目录句柄读（File System Access）。句柄存在 IndexedDB（`src/lib/handleStore.ts`），启动时 `restoreRoot` 恢复；侧栏「允许访问」按钮走 `grantRoot`。打开单个 md 时 `openFile` 会用「同名 + 内容一致」自动认领 `relPath`，别把它简化成按文件名匹配——同名 README 很多，会认错。
+
+三处非显而易见的渲染约束，改之前先读：
 
 - mermaid 必须在 `src/components/Preview.tsx` 的 `pre` 层拦截，放 `code` 层会把组件塞进 `<pre>`（非法结构）
 - 本地图片只能靠 File System Access 的**目录句柄**解析，单文件句柄拿不到父目录；单文件打开时只给占位卡

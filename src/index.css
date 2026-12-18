@@ -356,6 +356,11 @@
   @apply bg-[#313244];
 }
 
+/* 「允许访问上次的文件夹」小按钮 */
+.sidebar-grant-btn {
+  @apply shrink-0 rounded bg-[#f9e2af]/15 px-2 py-0.5 text-[10px] text-[#f9e2af] hover:bg-[#f9e2af]/25 transition-all duration-150;
+}
+
 /* 最近文件右侧的关闭按钮 */
 .sidebar-close-btn {
   @apply flex items-center justify-center w-5 h-5 rounded shrink-0 text-[#585b70] hover:text-[#f38ba8] hover:bg-[#45475a] transition-all duration-150;

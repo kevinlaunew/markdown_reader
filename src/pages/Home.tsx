@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useStore } from '@/store/useStore'
 import Toolbar from '@/components/Toolbar'
 import Sidebar from '@/components/Sidebar'
@@ -7,8 +7,13 @@ import Preview, { TocItem } from '@/components/Preview'
 import TocNav from '@/components/TocNav'
 
 export default function Home() {
-  const { viewMode, openFile } = useStore()
+  const { viewMode, openFile, restoreRoot } = useStore()
   const [tocItems, setTocItems] = useState<TocItem[]>([])
+
+  // 上次授权过的文件夹：权限还在就直接用，只差一次「允许」就给出按钮
+  useEffect(() => {
+    void restoreRoot()
+  }, [restoreRoot])
 
   const handleTocUpdate = useCallback((items: TocItem[]) => {
     setTocItems(items)

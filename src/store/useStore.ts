@@ -1,11 +1,18 @@
 import { create } from 'zustand'
+import { findFileByContent } from '@/lib/folder'
+import {
+  clearRootHandle, loadRootHandle, queryRootPermission, requestRootPermission, saveRootHandle,
+} from '@/lib/handleStore'
 
 export type ViewMode = 'edit' | 'preview' | 'split'
+export type RootPermission = 'granted' | 'prompt' | 'denied' | 'none'
 
 export interface RecentFile {
   name: string
   lastOpened: number
   content: string
+  /** 相对已授权文件夹的路径，用来重新读取文件、让图片跟着出来 */
+  relPath?: string
 }
 
 interface AppState {
@@ -19,6 +26,10 @@ interface AppState {
   rootHandle: FileSystemDirectoryHandle | null
   rootName: string | null
   relPath: string | null
+
+  // 上次授权的文件夹：记在 IndexedDB 里，下次打开只差一次「允许」
+  rootPermission: RootPermission
+  savedRootName: string | null
 
   // 视图状态
   viewMode: ViewMode
@@ -36,9 +47,11 @@ interface AppState {
   setViewMode: (mode: ViewMode) => void
   toggleSidebar: () => void
   toggleToc: () => void
-  addRecentFile: (name: string, content: string) => void
+  addRecentFile: (name: string, content: string, relPath?: string) => void
   removeRecentFile: (name: string) => void
   openFile: (name: string, content: string, handle: FileSystemFileHandle | null) => void
+  restoreRoot: () => Promise<void>
+  grantRoot: () => Promise<void>
   openFolder: (handle: FileSystemDirectoryHandle) => void
   openFromFolder: (handle: FileSystemDirectoryHandle, relPath: string, content: string) => void
   closeFolder: () => void
@@ -70,6 +83,8 @@ export const useStore = create<AppState>((set, get) => ({
   rootHandle: null,
   rootName: null,
   relPath: null,
+  rootPermission: 'none',
+  savedRootName: null,
   viewMode: 'split',
   sidebarOpen: true,
   tocOpen: false,
@@ -83,9 +98,9 @@ export const useStore = create<AppState>((set, get) => ({
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
   toggleToc: () => set((s) => ({ tocOpen: !s.tocOpen })),
 
-  addRecentFile: (name, content) => {
+  addRecentFile: (name, content, relPath: string | undefined) => {
     const files = get().recentFiles.filter((f) => f.name !== name)
-    files.unshift({ name, lastOpened: Date.now(), content })
+    files.unshift({ name, lastOpened: Date.now(), content, relPath })
     const updated = files.slice(0, MAX_RECENT)
     saveRecentFiles(updated)
     set({ recentFiles: updated })
@@ -118,9 +133,44 @@ export const useStore = create<AppState>((set, get) => ({
       relPath: null,
     })
     get().addRecentFile(name, content)
+    // 已经授权过文件夹：自动认领同名同内容的文件，图片就不用再选一次目录
+    const root = get().rootHandle
+    if (root) {
+      void findFileByContent(root, name, content)
+        .then((relPath) => {
+          if (relPath && get().content === content) {
+            set({ relPath, fileName: relPath })
+            get().addRecentFile(name, content, relPath)
+          }
+        })
+        .catch(() => { /* 认领失败就保持单文件模式 */ })
+    }
   },
 
-  openFolder: (handle) => set({ rootHandle: handle, rootName: handle.name }),
+  restoreRoot: async () => {
+    const handle = await loadRootHandle()
+    if (!handle) return
+    const permission = await queryRootPermission(handle)
+    set({ savedRootName: handle.name, rootPermission: permission })
+    if (permission === 'granted') {
+      set({ rootHandle: handle, rootName: handle.name })
+    }
+  },
+
+  grantRoot: async () => {
+    const handle = (await loadRootHandle()) || get().rootHandle
+    if (!handle) return
+    const permission = await requestRootPermission(handle)
+    set({ rootPermission: permission })
+    if (permission === 'granted') {
+      set({ rootHandle: handle, rootName: handle.name })
+    }
+  },
+
+  openFolder: (handle) => {
+    set({ rootHandle: handle, rootName: handle.name, rootPermission: 'granted', savedRootName: handle.name })
+    void saveRootHandle(handle)
+  },
 
   openFromFolder: (handle, relPath, content) => {
     set({
@@ -132,10 +182,13 @@ export const useStore = create<AppState>((set, get) => ({
       fileHandle: null,
       isDirty: false,
     })
-    get().addRecentFile(relPath, content)
+    get().addRecentFile(relPath.split('/').pop() || relPath, content, relPath)
   },
 
-  closeFolder: () => set({ rootHandle: null, rootName: null, relPath: null }),
+  closeFolder: () => {
+    set({ rootHandle: null, rootName: null, relPath: null, rootPermission: 'none', savedRootName: null })
+    void clearRootHandle()
+  },
 
   newFile: () => {
     set({
