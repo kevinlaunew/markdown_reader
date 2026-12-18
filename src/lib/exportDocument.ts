@@ -1,5 +1,7 @@
 import type { ViewMode } from '@/store/useStore'
 import { renderMermaidLight } from '@/lib/mermaidLight'
+import { buildPdfDocDefinition, preparePdfMedia } from '@/lib/pdfDocument'
+import { loadPdfEngine } from '@/lib/pdfFonts'
 
 export type ExportFormat = 'html' | 'pdf'
 
@@ -11,17 +13,10 @@ export interface ExportOptions {
   switchToPreview: () => void
 }
 
-// A4 纵向 96dpi 下的像素换算：210mm = 794px，297mm = 1123px；页边距 15mm = 57px
+// 导出正文内容宽（CSS px，96dpi）：A4 210mm 宽减去左右各 15mm 页边距 → 680px（对应 PDF 510.24pt）
 const PAGE_WIDTH_PX = 794
-const PAGE_HEIGHT_PX = 1123
 const PAGE_MARGIN_PX = 57
 const CONTENT_WIDTH_PX = PAGE_WIDTH_PX - PAGE_MARGIN_PX * 2 // 680
-const CONTENT_HEIGHT_PX = PAGE_HEIGHT_PX - PAGE_MARGIN_PX * 2 // 1009
-const PAGE_MARGIN_MM = 15
-const CONTENT_WIDTH_MM = 180
-const CONTENT_HEIGHT_MM = 267
-const HEADING_KEEP_PX = 56
-const CUT_EPSILON = 2
 
 export const EXPORT_CSS = `
 .export-document{box-sizing:border-box;background:#ffffff;color:#1f2328;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC","Microsoft YaHei",Helvetica,Arial,sans-serif;font-size:15px;line-height:1.75;word-wrap:break-word;text-align:left;}
@@ -249,228 +244,6 @@ export async function exportHtml(opts: ExportOptions): Promise<void> {
   triggerDownload(new Blob([html], { type: 'text/html;charset=utf-8' }), `${baseName}.html`)
 }
 
-interface PageSlice {
-  top: number
-  height: number
-}
-
-interface BlockRect {
-  top: number
-  bottom: number
-  height: number
-}
-
-function measure(el: HTMLElement, root: HTMLElement): BlockRect {
-  const rect = el.getBoundingClientRect()
-  const rootRect = root.getBoundingClientRect()
-  const top = rect.top - rootRect.top
-  const bottom = rect.bottom - rootRect.top
-  return { top, bottom, height: bottom - top }
-}
-
-function isHeadingBlock(el: HTMLElement): boolean {
-  return /^H[1-6]$/.test(el.tagName)
-}
-
-function textLineTops(el: HTMLElement, root: HTMLElement): number[] {
-  const rootTop = root.getBoundingClientRect().top
-  const range = document.createRange()
-  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
-  const raw: number[] = []
-  let node = walker.nextNode()
-  while (node) {
-    if (node.textContent && node.textContent.trim()) {
-      range.selectNodeContents(node)
-      for (const rect of Array.from(range.getClientRects())) {
-        if (rect.height > 0 && rect.width > 0) raw.push(rect.top - rootTop)
-      }
-    }
-    node = walker.nextNode()
-  }
-  raw.sort((a, b) => a - b)
-  const merged: number[] = []
-  for (const top of raw) {
-    if (!merged.length || top - merged[merged.length - 1] > 3) merged.push(top)
-  }
-  return merged
-}
-
-/** 块内部允许下刀的位置（绝对 y）：表格按行、代码 / 列表 / 段落按文本行框 */
-function internalCuts(block: HTMLElement, root: HTMLElement, rect: BlockRect): number[] {
-  const cuts: number[] = []
-  if (block.tagName === 'TABLE' || block.querySelector('.table-wrapper, table')) {
-    // 表格可能被 .table-wrapper 包着：只在 tbody 第 2 行起的行顶下刀，页首至少保留表头 + 1 行
-    const rows = Array.from(block.querySelectorAll<HTMLElement>('tbody tr'))
-    for (const row of rows.slice(1)) cuts.push(measure(row, root).top)
-    return cuts
-  }
-  if (block.tagName === 'PRE' || block.tagName === 'P' || block.tagName === 'UL' || block.tagName === 'OL' || block.tagName === 'BLOCKQUOTE') {
-    for (const top of textLineTops(block, root)) {
-      if (top > rect.top + CUT_EPSILON && top < rect.bottom - CUT_EPSILON) cuts.push(top)
-    }
-  }
-  cuts.sort((a, b) => a - b)
-  return cuts
-}
-
-function pickCut(cuts: number[], limit: number, pageTop: number): number {
-  let best = -1
-  for (const cut of cuts) {
-    if (cut > pageTop + CUT_EPSILON && cut <= limit + 0.5) best = Math.max(best, cut)
-    if (cut > limit) break
-  }
-  return best
-}
-
-/** DOM 层分页：按块与行边界切页，标题不单独留在页尾、表格行不被拦腰切断（AC-4） */
-export function paginate(root: HTMLElement): PageSlice[] {
-  const blocks = Array.from(root.children) as HTMLElement[]
-  const totalHeight = Math.max(1, Math.ceil(root.scrollHeight))
-  if (!blocks.length) return [{ top: 0, height: Math.min(CONTENT_HEIGHT_PX, totalHeight) }]
-
-  const pageStarts: number[] = [0]
-  let pageTop = 0
-  const breakBefore = (y: number) => {
-    if (y - pageTop < 1) return
-    pageStarts.push(y)
-    pageTop = y
-  }
-
-  for (let i = 0; i < blocks.length; i += 1) {
-    const block = blocks[i]
-    let placed = false
-    let guard = 0
-    while (!placed && guard < 500) {
-      guard += 1
-      const rect = measure(block, root)
-      const limit = pageTop + CONTENT_HEIGHT_PX
-
-      if (rect.bottom <= limit) {
-        // 标题保持与后文同页：后面至少能放下两行 / 56px，否则标题一起挪到下一页
-        if (isHeadingBlock(block) && rect.top > pageTop + CUT_EPSILON) {
-          const next = blocks[i + 1]
-          if (next) {
-            const nextRect = measure(next, root)
-            const nextFullyFits = nextRect.bottom <= limit
-            // 下一块整块放不下、且它本身能在一页内放下 → 会被整体挪到下一页，标题必须跟着走
-            const nextMovesWhole = !nextFullyFits && nextRect.height <= CONTENT_HEIGHT_PX
-            const nextChunkFits = nextRect.top + Math.min(nextRect.height, HEADING_KEEP_PX) <= limit
-            if (nextMovesWhole || !nextChunkFits) {
-              breakBefore(rect.top)
-              continue
-            }
-          }
-        }
-        placed = true
-        break
-      }
-
-      if (rect.height <= CONTENT_HEIGHT_PX) {
-        // 整块能放进一页：整体挪到下一页，不拆
-        if (rect.top > pageTop + CUT_EPSILON) {
-          breakBefore(rect.top)
-          continue
-        }
-        // 已经在页顶仍放不下（页顶留白差异），兜底直接放
-        placed = true
-        break
-      }
-
-      // 块比一整页还高：在当前页按内部安全切点续排；本页没有安全切点才挪到下一页
-      const cuts = internalCuts(block, root, rect)
-      const cut = pickCut(cuts, limit, pageTop)
-      if (cut > 0) {
-        if (cut >= rect.bottom - CUT_EPSILON) {
-          placed = true
-          break
-        }
-        breakBefore(cut)
-        continue
-      }
-      if (rect.top > pageTop + CUT_EPSILON) {
-        breakBefore(rect.top)
-        continue
-      }
-      // 已经在页顶仍找不到安全切点（单行 / 单张图高于一页）：只能硬切
-      breakBefore(limit)
-    }
-  }
-
-  const pages: PageSlice[] = pageStarts.map((start, idx) => {
-    const end = idx + 1 < pageStarts.length ? pageStarts[idx + 1] : totalHeight
-    return { top: start, height: Math.min(CONTENT_HEIGHT_PX, Math.max(1, end - start)) }
-  })
-  return pages
-}
-
-/** html2canvas 对带负起点 viewBox 的内联 SVG 栅格化会错位裁切；PDF 管线里先转成 data URL 图片再画 */
-function svgToDataUrl(svg: SVGSVGElement): string {
-  const copy = svg.cloneNode(true) as SVGSVGElement
-  copy.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
-  const xml = new XMLSerializer().serializeToString(copy)
-  const bytes = new TextEncoder().encode(xml)
-  let binary = ''
-  for (const byte of bytes) binary += String.fromCharCode(byte)
-  return `data:image/svg+xml;base64,${btoa(binary)}`
-}
-
-async function rasterizeMermaidSvgs(root: HTMLElement): Promise<void> {
-  const jobs: Promise<void>[] = []
-  root.querySelectorAll('.mermaid-canvas svg').forEach((node) => {
-    const svg = node as SVGSVGElement
-    const vb = svg.viewBox?.baseVal
-    const rect = svg.getBoundingClientRect()
-    const width = Math.round(vb && vb.width > 0 ? Math.min(vb.width, CONTENT_WIDTH_PX) : rect.width)
-    const height = Math.round(vb && vb.width > 0 && vb.height > 0 ? (vb.height * width) / vb.width : rect.height)
-    const img = document.createElement('img')
-    img.alt = ''
-    img.setAttribute('width', String(width))
-    img.setAttribute('height', String(height))
-    img.style.cssText = `display:block;margin:0 auto;width:${width}px;max-width:100%;height:auto;`
-    img.src = svgToDataUrl(svg)
-    svg.replaceWith(img)
-    jobs.push(img.decode().catch(() => undefined))
-  })
-  await Promise.all(jobs)
-}
-
-async function renderPagesToPdf(root: HTMLElement, pages: PageSlice[]): Promise<Blob> {
-  const [{ jsPDF }, { default: html2canvas }] = await Promise.all([
-    import('jspdf'),
-    import('html2canvas'),
-  ])
-  const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' })
-  const host = document.createElement('div')
-  host.setAttribute('data-export-pages', '')
-  host.style.cssText = 'position:fixed;left:-10000px;top:0;width:0;height:0;overflow:hidden;background:#ffffff;'
-
-  for (let i = 0; i < pages.length; i += 1) {
-    const page = pages[i]
-    const pageEl = document.createElement('div')
-    pageEl.style.cssText = `width:${CONTENT_WIDTH_PX}px;height:${page.height}px;overflow:hidden;background:#ffffff;position:relative;`
-    const inner = root.cloneNode(true) as HTMLElement
-    inner.style.transform = `translateY(-${page.top}px)`
-    pageEl.appendChild(inner)
-    host.appendChild(pageEl)
-    document.body.appendChild(host)
-    try {
-      const canvas = await html2canvas(pageEl, {
-        scale: 2,
-        backgroundColor: '#ffffff',
-        useCORS: true,
-        logging: false,
-      })
-      const imageData = canvas.toDataURL('image/jpeg', 0.92)
-      const heightMm = Math.min(CONTENT_HEIGHT_MM, (page.height / CONTENT_HEIGHT_PX) * CONTENT_HEIGHT_MM)
-      if (i > 0) pdf.addPage()
-      pdf.addImage(imageData, 'JPEG', PAGE_MARGIN_MM, PAGE_MARGIN_MM, CONTENT_WIDTH_MM, heightMm, undefined, 'FAST')
-    } finally {
-      host.remove()
-    }
-  }
-  return pdf.output('blob')
-}
-
 export async function exportPdf(opts: ExportOptions): Promise<void> {
   const { baseName, root } = await collectExportBody(opts)
   const host = document.createElement('div')
@@ -482,9 +255,12 @@ export async function exportPdf(opts: ExportOptions): Promise<void> {
   host.appendChild(root)
   document.body.appendChild(host)
   try {
-    await rasterizeMermaidSvgs(root)
-    const pages = paginate(root)
-    const blob = await renderPagesToPdf(root, pages)
+    // 字体/引擎加载与图片、mermaid、公式预处理并行
+    const [,] = await Promise.all([loadPdfEngine(), preparePdfMedia(root)])
+    const docDefinition = buildPdfDocDefinition(root, baseName)
+    const engine = await loadPdfEngine()
+    const pdf = engine.createPdf(docDefinition, { unbreakableOverflow: 'allowBreak' })
+    const blob = await pdf.getBlob()
     triggerDownload(blob, `${baseName}.pdf`)
   } finally {
     host.remove()
