@@ -76,10 +76,6 @@ export async function readFileByPath(
   return (await getFileByPath(root, relPath)).text()
 }
 
-/**
- * 在已授权的文件夹里找「这个 md」的相对路径：
- * 先按文件名筛，再用内容比对；只有唯一命中才返回，避免同名文件认错。
- */
 /** 读取失败的三类：文件不见了、权限/安全拒绝、其他未知 */
 export type ReadFailure = 'stale' | 'unreadable' | 'other'
 
@@ -92,6 +88,11 @@ export function classifyReadError(error: unknown): ReadFailure {
   return 'other'
 }
 
+/**
+ * 在已授权的文件夹里找「这个 md」的相对路径：
+ * 只认同名且内容一致的命中，而且必须唯一——同名不同内容（如别处的 README.md）
+ * 或多份同名同内容都不认领，避免把当前文档对到别的文件上。
+ */
 export async function findFileByContent(
   root: FileSystemDirectoryHandle,
   name: string,
@@ -99,14 +100,14 @@ export async function findFileByContent(
 ): Promise<string | null> {
   const docs = await listMarkdownFiles(root)
   const sameName = docs.filter((doc) => doc.name === name)
-  if (sameName.length === 0) return null
+  const hits: string[] = []
   for (const doc of sameName) {
     try {
       const text = await (await doc.handle.getFile()).text()
-      if (text === content) return doc.path
+      if (text === content) hits.push(doc.path)
     } catch {
       /* 读不了就跳过 */
     }
   }
-  return sameName.length === 1 ? sameName[0].path : null
+  return hits.length === 1 ? hits[0] : null
 }

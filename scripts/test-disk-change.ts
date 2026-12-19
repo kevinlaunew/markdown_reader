@@ -39,7 +39,7 @@ test('dirty 标记丢了但编辑器内容不是基线 → 仍判 conflict，不
 })
 
 // —— 按相对路径读磁盘（真实代码路径，用假句柄跑）——
-import { getFileByPath, readFileByPath } from '../src/lib/folder.ts'
+import { findFileByContent, getFileByPath, readFileByPath } from '../src/lib/folder.ts'
 
 function fakeRoot(tree: Record<string, string>) {
   const file = (text: string) => ({
@@ -87,4 +87,53 @@ test('「知道了」按掉的提示按 kind+文件名 记住，不会被定时�
   assert.equal(isNoticeSuppressed(key, 'unreadable', 'note.md'), false)
   assert.equal(isNoticeSuppressed(key, 'stale', 'other.md'), false)
   assert.equal(isNoticeSuppressed(null, 'stale', 'note.md'), false)
+})
+
+// —— findFileByContent：只认同名 + 内容一致 + 唯一命中（同名文件串台回归）——
+function fakeTree(tree: Record<string, string>) {
+  const dir = (prefix: string): unknown => ({
+    kind: 'directory',
+    name: prefix ? prefix.split('/').pop() : 'root',
+    async *entries() {
+      const seen = new Set<string>()
+      for (const key of Object.keys(tree)) {
+        if (prefix && !key.startsWith(prefix + '/')) continue
+        const rest = prefix ? key.slice(prefix.length + 1) : key
+        const [head, ...tail] = rest.split('/')
+        if (!head || seen.has(head)) continue
+        seen.add(head)
+        const childPath = prefix ? `${prefix}/${head}` : head
+        if (tail.length > 0) {
+          yield [head, dir(childPath)]
+        } else {
+          yield [head, {
+            kind: 'file',
+            name: head,
+            getFile: async () => new File([tree[key]], head, { lastModified: 1700000000000 }),
+          }]
+        }
+      }
+    },
+  })
+  return dir('') as FileSystemDirectoryHandle
+}
+
+test('findFileByContent：同名异内容（根目录里只有这一份）也不认领 → null', async () => {
+  const root = fakeTree({ 'cat-dog-pets/README.md': '# 猫狗伙伴\n' })
+  assert.equal(await findFileByContent(root, 'README.md', '# 精简版一人研发团队\n'), null)
+})
+
+test('findFileByContent：同名同内容唯一命中 → 返回它的路径', async () => {
+  const root = fakeTree({ 'solo-dev-team/README.md': '# 团队\n', 'other/README.md': '# 别的\n' })
+  assert.equal(await findFileByContent(root, 'README.md', '# 团队\n'), 'solo-dev-team/README.md')
+})
+
+test('findFileByContent：多个同名且内容都一致 → 不认领（无法确定是哪一份）', async () => {
+  const root = fakeTree({ 'a/README.md': '# 同\n', 'b/README.md': '# 同\n' })
+  assert.equal(await findFileByContent(root, 'README.md', '# 同\n'), null)
+})
+
+test('findFileByContent：多个同名只有一份内容一致 → 返回那一份', async () => {
+  const root = fakeTree({ 'a/README.md': '# 甲\n', 'b/README.md': '# 乙\n' })
+  assert.equal(await findFileByContent(root, 'README.md', '# 乙\n'), 'b/README.md')
 })

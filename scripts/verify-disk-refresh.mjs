@@ -4,7 +4,8 @@
 // 覆盖：聚焦自动刷新、冲突不覆盖、点按钮才覆盖、侧栏点开同一文件、文件被删失效、无来源缓存提示、
 // 保存后基线跟上、「谁都不点只等轮询」、目录授权模式（真 FileSystemDirectoryHandle）后台写盘、
 // 目录模式文件被删后重建（原子保存）、页面隐藏时不轮询、冲突点「保留我的修改」后不再复弹、
-// 失效点「知道了」后不再复弹。
+// 失效点「知道了」后不再复弹；T-003 同名文件串台回归（A 报告场景 / B 句柄失效 / C 正向认领刷新 /
+// D 多命中不认领 / E 认领竞态 / F 读盘竞态 / G 换授权根）。
 //
 // 关于「真实目录」：浏览器目录选择器无法脚本化，场景 8–9 用同源 OPFS 目录句柄——它和用户授权的文件夹
 // 是同一个 FileSystemDirectoryHandle 类型，走完全一样的 getFileByPath 代码路径；写入由页面内 Worker
@@ -310,9 +311,12 @@ results.push(['不切窗口、只等轮询 → 自己刷新并提示（后台改
 const WORKER_SRC = `self.onmessage = async (e) => {
   try {
     const root = await navigator.storage.getDirectory()
-    const docs = await root.getDirectoryHandle('docs', { create: true })
-    if (e.data.mode === 'replace') { try { await docs.removeEntry('note.md') } catch (err) {} }
-    const fh = await docs.getFileHandle('note.md', { create: true })
+    const segs = (e.data.path || 'docs/note.md').split('/')
+    let dir = root
+    for (let i = 0; i < segs.length - 1; i++) dir = await dir.getDirectoryHandle(segs[i], { create: true })
+    const fileName = segs[segs.length - 1]
+    if (e.data.mode === 'replace') { try { await dir.removeEntry(fileName) } catch (err) {} }
+    const fh = await dir.getFileHandle(fileName, { create: true })
     const w = await fh.createWritable()
     await w.write(e.data.text)
     await w.close()
@@ -320,13 +324,13 @@ const WORKER_SRC = `self.onmessage = async (e) => {
   } catch (err) { self.postMessage('err:' + err) }
 }`
 
-async function writeOutsideApp(text, mode = 'overwrite') {
+async function writeOutsideApp(text, mode = 'overwrite', path = 'docs/note.md') {
   return evaluate(`(async () => {
     const src = ${JSON.stringify(WORKER_SRC)}
     const worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })))
     const res = await new Promise((resolve) => {
       worker.onmessage = (ev) => resolve(ev.data)
-      worker.postMessage({ text: ${JSON.stringify(text)}, mode: ${JSON.stringify(mode)} })
+      worker.postMessage({ text: ${JSON.stringify(text)}, mode: ${JSON.stringify(mode)}, path: ${JSON.stringify(path)} })
     })
     worker.terminate()
     return res
@@ -423,6 +427,7 @@ await evaluate(`(() => {
     fileHandle: { kind: 'file', name: 'note.md', getFile: async () => { const e = new Error('gone'); e.name = 'NotFoundError'; throw e } },
     rootHandle: null,
     relPath: null,
+    relPathRoot: null,
     diskBaseline: s.content,
   })
   return true
@@ -465,6 +470,7 @@ await evaluate(`(async () => {
     pendingDisk: null,
     rootHandle: root,
     relPath: 'docs/note.md',
+    relPathRoot: root,
     fileHandle: { kind: 'file', name: 'note.md',
       getFile: async () => { const e = new Error('gone'); e.name = 'NotFoundError'; throw e } },
   })
@@ -479,6 +485,197 @@ results.push(['单文件句柄被原子保存弄失效、但文件在已授权�
   && fallback.bar.includes('已刷新为最新'),
   JSON.stringify({ writeE, fallback })])
 
+
+
+// ===== T-003 同名文件串台回归（技术方案 v2 §7 场景 A–G）=====
+await evaluate(`(() => {
+  window.__t003 = {}
+  window.__t003MakeRoot = async (key, files) => {
+    const base = await navigator.storage.getDirectory()
+    const rootName = 't003-' + key
+    try { await base.removeEntry(rootName, { recursive: true }) } catch (err) {}
+    const root = await base.getDirectoryHandle(rootName, { create: true })
+    for (const [rel, text] of Object.entries(files)) {
+      const segs = rel.split('/')
+      let dir = root
+      for (let i = 0; i < segs.length - 1; i++) dir = await dir.getDirectoryHandle(segs[i], { create: true })
+      const fh = await dir.getFileHandle(segs[segs.length - 1], { create: true })
+      const w = await fh.createWritable()
+      await w.write(text)
+      await w.close()
+    }
+    window.__t003[key] = root
+    return true
+  }
+  return true
+})()`)
+
+const t003Snap = () => evaluate(`(() => {
+  const s = window.__mrStore.getState()
+  const bar = document.querySelector('[role=status]')
+  return {
+    content: s.content, fileName: s.fileName, dirty: s.isDirty, baseline: s.diskBaseline,
+    relPath: s.relPath, relPathRootNull: s.relPathRoot === null,
+    relPathRootIsRoot: s.relPathRoot !== null && s.relPathRoot === s.rootHandle,
+    rootKey: Object.keys(window.__t003).find((k) => window.__t003[k] === s.rootHandle) || null,
+    notice: s.fileNotice && s.fileNotice.kind, bar: bar ? bar.innerText : '',
+  }
+})()`)
+
+// —— 场景 A（报告场景）：已授权 cat-dog-pets 根里有 README.md(B)，拖入另一份同名 README.md(A) ——
+// 以前会因「根里恰好一份同名」被认成 cat-dog-pets/README.md，3s 后被 B 自动刷新掉。
+const A_TEXT = '# 精简版一人研发团队 README（A）\n'
+const B_TEXT = '# 猫狗伙伴 README（B）\n'
+await evaluate(`(async () => {
+  await window.__t003MakeRoot('a', { 'cat-dog-pets/README.md': ${JSON.stringify(B_TEXT)} })
+  const store = window.__mrStore
+  store.getState().openFolder(window.__t003.a)
+  store.getState().openFile('README.md', ${JSON.stringify(A_TEXT)}, null)
+  return true
+})()`)
+await sleep(4300)
+const snapA = await t003Snap()
+results.push(['A 报告场景：授权根里有同名异内容 README，拖入的 README 不被认领、不被自动刷新',
+  snapA.content === A_TEXT && snapA.fileName === 'README.md' && snapA.relPath === null
+  && snapA.relPathRootNull && snapA.rootKey === 'a' && snapA.notice === null,
+  JSON.stringify(snapA)])
+
+// —— 场景 B：句柄已失效 + 未认领 relPath → 只报「已失效」，内容不被换掉 ——
+await evaluate(`(() => {
+  const store = window.__mrStore
+  store.getState().openFile('README.md', ${JSON.stringify(A_TEXT)}, {
+    kind: 'file', name: 'README.md',
+    getFile: async () => { const e = new Error('gone'); e.name = 'NotFoundError'; throw e },
+  })
+  return true
+})()`)
+await sleep(4300)
+const snapB = await t003Snap()
+results.push(['B 句柄失效且没有 relPath 来源：内容保持 A，只提示已失效，不拿授权根里的 B 顶替',
+  snapB.content === A_TEXT && snapB.relPath === null && snapB.notice === 'stale' && snapB.bar.includes('已失效'),
+  JSON.stringify(snapB)])
+
+// —— 场景 C（正向回归）：根里唯一同名同内容 → 认领 relPath，后台写盘 3s 内自动刷新 ——
+const C1 = '# 指南 第一版\n'
+const C2 = '# 指南 第二版（后台写的）\n'
+await evaluate(`(async () => {
+  await window.__t003MakeRoot('c', { 'solo-src/guide.md': ${JSON.stringify(C1)} })
+  const store = window.__mrStore
+  store.getState().openFolder(window.__t003.c)
+  store.getState().openFile('guide.md', ${JSON.stringify(C1)}, null)
+  return true
+})()`)
+await sleep(1200)
+const claimedC = await t003Snap()
+const writeT003C = await writeOutsideApp(C2, 'overwrite', 't003-c/solo-src/guide.md')
+await sleep(4300)
+const refreshedC = await t003Snap()
+results.push(['C 正向回归：唯一同名同内容认领 relPath，后台写盘后自动刷新并提示',
+  claimedC.relPath === 'solo-src/guide.md' && claimedC.relPathRootIsRoot && claimedC.rootKey === 'c'
+  && writeT003C === 'ok' && refreshedC.content === C2 && refreshedC.notice === 'updated' && refreshedC.bar.includes('已刷新为最新'),
+  JSON.stringify({ claimedC, writeT003C, refreshedC })])
+
+// —— 场景 D：多份同名且内容都一致 → 无法确定是哪一份，不认领 ——
+const DUP = '# 重复内容\n'
+await evaluate(`(async () => {
+  await window.__t003MakeRoot('d', { 'a/dup.md': ${JSON.stringify(DUP)}, 'b/dup.md': ${JSON.stringify(DUP)} })
+  const store = window.__mrStore
+  store.getState().openFolder(window.__t003.d)
+  store.getState().openFile('dup.md', ${JSON.stringify(DUP)}, null)
+  return true
+})()`)
+await sleep(1500)
+const snapD = await t003Snap()
+results.push(['D 多命中同内容：同名同内容不止一份 → 不认领 relPath',
+  snapD.content === DUP && snapD.fileName === 'dup.md' && snapD.relPath === null && snapD.relPathRootNull && snapD.rootKey === 'd',
+  JSON.stringify(snapD)])
+
+// —— 场景 E：认领竞态 —— 先开 race.md 触发认领，同 tick 又开 other.md（内容相同） ——
+// 旧结果回来时文档已换，不能把 race.md 的 relPath / fileName 贴到 other.md 上。
+const RACE = '# 同名同内容（竞态用例）\n'
+await evaluate(`(async () => {
+  await window.__t003MakeRoot('e', { 'x/race.md': ${JSON.stringify(RACE)} })
+  const store = window.__mrStore
+  store.getState().openFolder(window.__t003.e)
+  store.getState().openFile('race.md', ${JSON.stringify(RACE)}, null)
+  store.getState().openFile('other.md', ${JSON.stringify(RACE)}, null)
+  return true
+})()`)
+await sleep(1500)
+const snapE = await t003Snap()
+results.push(['E 认领竞态：连续打开同名同内容的两份文件，前一次的认领结果不落到后一份上',
+  snapE.content === RACE && snapE.fileName === 'other.md' && snapE.relPath === null && snapE.relPathRootNull,
+  JSON.stringify(snapE)])
+
+// —— 场景 F：读盘竞态（checkDiskChange）—— 同名同内容 A 的读盘挂起，期间打开 B，A 的旧结果回来 ——
+// 旧守卫只比 fileName/diskBaseline，两者相同会放行，导致 B 被 A 读到的 X 覆盖。
+const FSAME = '# 同名同内容 F\n'
+const FX = '# 另一份磁盘内容 X（不该落到新文档上）\n'
+await evaluate(`(() => {
+  let release
+  const gate = new Promise((r) => { release = r })
+  window.__t003.releaseF = release
+  const handle = { kind: 'file', name: 'same.md',
+    getFile: async () => { await gate; return new File([${JSON.stringify(FX)}], 'same.md', { lastModified: Date.now() }) } }
+  const store = window.__mrStore
+  store.setState({ rootHandle: null, rootName: null, relPath: null, relPathRoot: null })
+  store.getState().openFile('same.md', ${JSON.stringify(FSAME)}, handle)
+  window.__t003.pendingF = store.getState().checkDiskChange(true)
+  return true
+})()`)
+await sleep(150)
+const beforeSwitchF = await t003Snap()
+await evaluate(`(() => {
+  const store = window.__mrStore
+  store.getState().openFile('same.md', ${JSON.stringify(FSAME)}, null)
+  window.__t003.releaseF()
+  return true
+})()`)
+await evaluate(`(async () => { await window.__t003.pendingF; return true })()`)
+await sleep(100)
+const snapF = await t003Snap()
+results.push(['F 读盘竞态：挂起的旧读盘结果在换文档后丢弃，同名同内容的新文档不被覆盖',
+  beforeSwitchF.content === FSAME && snapF.content === FSAME && snapF.baseline === FSAME
+  && snapF.fileName === 'same.md' && snapF.notice !== 'updated' && snapF.dirty === false,
+  JSON.stringify({ beforeSwitchF, snapF })])
+
+// —— 场景 G1：换授权文件夹竞态 —— 认领扫描挂起期间 openFolder 换到新根 ——
+const G_GOOD = '# 旧根里的 claim\n'
+const G_WRONG = '# 新根里同路径的文件（不该被当成当前文档去读）\n'
+await evaluate(`(async () => {
+  await window.__t003MakeRoot('g1', { 'pkg/claim.md': ${JSON.stringify(G_GOOD)} })
+  await window.__t003MakeRoot('g2', { 'pkg/claim.md': ${JSON.stringify(G_WRONG)} })
+  const store = window.__mrStore
+  store.getState().openFolder(window.__t003.g1)
+  store.getState().openFile('claim.md', ${JSON.stringify(G_GOOD)}, null)
+  store.getState().openFolder(window.__t003.g2)
+  return true
+})()`)
+await sleep(4300)
+const snapG1 = await t003Snap()
+results.push(['G1 换授权文件夹竞态：挂起的认领不落到新根上，轮询不读新根里的同名路径',
+  snapG1.content === G_GOOD && snapG1.fileName === 'claim.md' && snapG1.relPath === null
+  && snapG1.relPathRootNull && snapG1.rootKey === 'g2' && snapG1.notice === null,
+  JSON.stringify(snapG1)])
+
+// —— 场景 G2：openFromFolder 认领好 relPath 后，openFolder 换根 → 当前文档旧 relPath 立即清空 ——
+await evaluate(`(async () => {
+  const store = window.__mrStore
+  store.getState().openFolder(window.__t003.g1)
+  store.getState().openFile('claim.md', ${JSON.stringify(G_GOOD)}, null)
+  return true
+})()`)
+await sleep(1200)
+const boundG2 = await t003Snap()
+await evaluate(`(() => { window.__mrStore.getState().openFolder(window.__t003.g2); return true })()`)
+const switchedG2 = await t003Snap()
+await sleep(4300)
+const polledG2 = await t003Snap()
+results.push(['G2 换授权文件夹：当前文档旧 relPath 立即清空，轮询不按新根里的同路径文件刷新',
+  boundG2.relPath === 'pkg/claim.md' && boundG2.relPathRootIsRoot && boundG2.rootKey === 'g1'
+  && switchedG2.relPath === null && switchedG2.relPathRootNull && switchedG2.rootKey === 'g2' && switchedG2.content === G_GOOD
+  && polledG2.content === G_GOOD && polledG2.notice !== 'updated' && polledG2.relPath === null,
+  JSON.stringify({ boundG2, switchedG2, polledG2 })])
 
 console.log('\n===== 验收结果 =====')
 for (const [name, ok, detail] of results) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}\n      ${detail}`)

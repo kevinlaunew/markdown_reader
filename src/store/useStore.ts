@@ -34,6 +34,8 @@ interface DiskSource {
   fileHandle: FileSystemFileHandle | null
   rootHandle: FileSystemDirectoryHandle | null
   relPath: string | null
+  /** relPath 是在哪个目录句柄下认出来的：只有与 rootHandle 是同一个句柄才按路径读盘 */
+  relPathRoot: FileSystemDirectoryHandle | null
 }
 
 interface AppState {
@@ -53,6 +55,8 @@ interface AppState {
   rootHandle: FileSystemDirectoryHandle | null
   rootName: string | null
   relPath: string | null
+  /** relPath 的归属目录：换授权文件夹后旧路径立即失效，不按新根读旧路径 */
+  relPathRoot: FileSystemDirectoryHandle | null
 
   // 上次授权的文件夹：记在 IndexedDB 里，下次打开只差一次「允许」
   rootPermission: RootPermission
@@ -106,12 +110,31 @@ interface AppState {
 const MAX_RECENT = 10
 /** 聚焦 / 切标签页会连着触发多次，1.5s 内只查一次磁盘 */
 const CHECK_MIN_INTERVAL = 1500
+const RECENT_SCHEMA_KEY = 'recentFilesSchema'
+const RECENT_SCHEMA_VERSION = '2'
 let lastDiskCheck = 0
+/** 文档身份 / 来源每变一次就 +1：所有 await 后再落地的异步结果靠它判断「还是不是同一份文档」 */
+let docSeq = 0
+
+function bumpDocSeq(): number {
+  docSeq += 1
+  return docSeq
+}
 
 const loadRecentFiles = (): RecentFile[] => {
   try {
     const data = localStorage.getItem('recentFiles')
-    return data ? JSON.parse(data) : []
+    const files: RecentFile[] = data ? JSON.parse(data) : []
+    if (!Array.isArray(files)) return []
+    // v2 一次性迁移：旧版本可能把别处的同名文件认错成 relPath（如 README.md）；
+    // 无法验证来源的路径一律剥掉，只保留可重建的缓存内容，重新打开一次即恢复路径身份。
+    if (localStorage.getItem(RECENT_SCHEMA_KEY) === RECENT_SCHEMA_VERSION) return files
+    const cleaned: RecentFile[] = files.map((f) => ({ name: f.name, lastOpened: f.lastOpened, content: f.content }))
+    try {
+      localStorage.setItem('recentFiles', JSON.stringify(cleaned.slice(0, MAX_RECENT)))
+      localStorage.setItem(RECENT_SCHEMA_KEY, RECENT_SCHEMA_VERSION)
+    } catch { /* marker 写不了也无妨：内存里已经按清洗后的用 */ }
+    return cleaned
   } catch {
     return []
   }
@@ -123,6 +146,11 @@ const saveRecentFiles = (files: RecentFile[]) => {
   } catch { /* ignore */ }
 }
 
+/** relPath 只有在本轮授权根下认出来时才可信；换过根就当没有路径来源 */
+function hasBoundRelPath(source: Pick<DiskSource, 'rootHandle' | 'relPath' | 'relPathRoot'>): boolean {
+  return !!(source.rootHandle && source.relPath && source.relPathRoot === source.rootHandle)
+}
+
 /** 从磁盘读一份快照。句柄优先（单文件打开的路径），其次是「已授权文件夹 + 相对路径」。 */
 async function readDisk(source: DiskSource): Promise<DiskRead> {
   if (source.fileHandle) {
@@ -131,12 +159,12 @@ async function readDisk(source: DiskSource): Promise<DiskRead> {
       return { snapshot: { text: await file.text(), lastModified: file.lastModified } }
     } catch (error) {
       // 编辑器「原子保存」（写临时文件再改名）会让单文件句柄指向一个已经不存在的 inode，
-      // 此后每次读都抛 NotFoundError——文件其实还在。只要这份文件属于已授权文件夹，
-      // 就按路径重新找一次，别把「刚被改过」误报成「已失效」。
-      if (!(source.rootHandle && source.relPath)) return { failure: classifyReadError(error) }
+      // 此后每次读都抛 NotFoundError——文件其实还在。只要这份文件属于已授权文件夹
+      // 且 relPath 归属这个根，就按路径重新找一次，别把「刚被改过」误报成「已失效」。
+      if (!hasBoundRelPath(source)) return { failure: classifyReadError(error) }
     }
   }
-  if (source.rootHandle && source.relPath) {
+  if (hasBoundRelPath(source) && source.rootHandle && source.relPath) {
     try {
       const file = await getFileByPath(source.rootHandle, source.relPath)
       return { snapshot: { text: await file.text(), lastModified: file.lastModified } }
@@ -156,6 +184,11 @@ function isCurrentDocument(state: AppState, file: RecentFile): boolean {
   return state.fileName === file.name
 }
 
+/** 当前文档的 relPath 是否仍归属当前授权根；不属于就当没有路径来源 */
+function activeRelPath(state: AppState): string | undefined {
+  return state.relPath && state.relPathRoot === state.rootHandle ? state.relPath : undefined
+}
+
 export const useStore = create<AppState>((set, get) => ({
   fileName: null,
   content: '',
@@ -167,6 +200,7 @@ export const useStore = create<AppState>((set, get) => ({
   rootHandle: null,
   rootName: null,
   relPath: null,
+  relPathRoot: null,
   rootPermission: 'none',
   savedRootName: null,
   viewMode: 'split',
@@ -200,6 +234,7 @@ export const useStore = create<AppState>((set, get) => ({
     const notice = state.fileNotice
     // 关掉的正好是当前打开的文件（文件夹打开时 fileName 是相对路径），就一并把编辑器清空
     if (target && isCurrentDocument(state, target)) {
+      bumpDocSeq()
       set({
         recentFiles: updated,
         fileName: null,
@@ -207,6 +242,7 @@ export const useStore = create<AppState>((set, get) => ({
         fileHandle: null,
         isDirty: false,
         relPath: null,
+        relPathRoot: null,
         diskBaseline: null,
         diskMtime: null,
         pendingDisk: null,
@@ -240,12 +276,14 @@ export const useStore = create<AppState>((set, get) => ({
   },
 
   openFile: (name, content, handle) => {
+    bumpDocSeq()
     set({
       fileName: name,
       content,
       fileHandle: handle,
       isDirty: false,
       relPath: null,
+      relPathRoot: null,
       // 内容刚才是从磁盘读出来的，它就是基线
       diskBaseline: content,
       diskMtime: null,
@@ -254,15 +292,17 @@ export const useStore = create<AppState>((set, get) => ({
       fileNotice: null,
     })
     get().addRecentFile(name, content)
-    // 已经授权过文件夹：自动认领同名同内容的文件，图片就不用再选一次目录
+    // 已经授权过文件夹：自动认领同名同内容（且唯一）的文件，图片就不用再选一次目录
     const root = get().rootHandle
     if (root) {
+      const seq = docSeq
       void findFileByContent(root, name, content)
         .then((relPath) => {
-          if (relPath && get().content === content) {
-            set({ relPath, fileName: relPath })
-            get().addRecentFile(name, content, relPath)
-          }
+          const now = get()
+          // 扫描是异步的：期间切过/关过文档、换过授权根或改过内容，结果都不算数
+          if (!relPath || docSeq !== seq || now.content !== content || now.rootHandle !== root) return
+          set({ relPath, relPathRoot: root, fileName: relPath })
+          get().addRecentFile(name, content, relPath)
         })
         .catch(() => { /* 认领失败就保持单文件模式 */ })
     }
@@ -289,15 +329,26 @@ export const useStore = create<AppState>((set, get) => ({
   },
 
   openFolder: (handle) => {
-    set({ rootHandle: handle, rootName: handle.name, rootPermission: 'granted', savedRootName: handle.name })
+    bumpDocSeq()
+    // 换授权根：当前文档的 relPath 是相对旧根认出来的，绝不按新根去读旧路径，降级为无路径来源
+    set({
+      rootHandle: handle,
+      rootName: handle.name,
+      rootPermission: 'granted',
+      savedRootName: handle.name,
+      relPath: null,
+      relPathRoot: null,
+    })
     void saveRootHandle(handle)
   },
 
   openFromFolder: (handle, relPath, content, mtime) => {
+    bumpDocSeq()
     set({
       rootHandle: handle,
       rootName: handle.name,
       relPath,
+      relPathRoot: handle,
       fileName: relPath,
       content,
       fileHandle: null,
@@ -312,17 +363,27 @@ export const useStore = create<AppState>((set, get) => ({
   },
 
   closeFolder: () => {
-    set({ rootHandle: null, rootName: null, relPath: null, rootPermission: 'none', savedRootName: null })
+    bumpDocSeq()
+    set({
+      rootHandle: null,
+      rootName: null,
+      relPath: null,
+      relPathRoot: null,
+      rootPermission: 'none',
+      savedRootName: null,
+    })
     void clearRootHandle()
   },
 
   newFile: () => {
+    bumpDocSeq()
     set({
       fileName: null,
       content: '',
       fileHandle: null,
       isDirty: false,
       relPath: null,
+      relPathRoot: null,
       diskBaseline: null,
       diskMtime: null,
       pendingDisk: null,
@@ -348,10 +409,13 @@ export const useStore = create<AppState>((set, get) => ({
     const now = Date.now()
     if (!force && now - lastDiskCheck < CHECK_MIN_INTERVAL) return
     lastDiskCheck = now
+    const seq = docSeq
 
     const read = await readDisk(before)
+    // 读的这段时间里换过文件 / 关过文件 / 换过授权根：旧结果直接丢弃
+    if (docSeq !== seq) return
     const state = get()
-    // 读的这段时间里换过文件、保存过或重新对齐过，这次结果不算数
+    // 保存过或重新对齐过，这次结果同样不算数
     if (state.fileName !== before.fileName || state.diskBaseline !== before.diskBaseline) return
 
     if (!read.snapshot) {
@@ -394,18 +458,22 @@ export const useStore = create<AppState>((set, get) => ({
       diskMtime: read.snapshot.lastModified,
       pendingDisk: null,
     })
-    state.addRecentFile(name, read.snapshot.text, state.relPath ?? undefined)
+    state.addRecentFile(name, read.snapshot.text, activeRelPath(state))
     state.markRecentStale(name, false)
     state.showNotice({ kind: 'updated', name })
   },
 
   reloadFromDisk: async () => {
-    const state = get()
-    if (!state.fileName) return
-    const read: DiskRead = state.pendingDisk
-      ? { snapshot: state.pendingDisk }
-      : await readDisk(state)
+    const before = get()
+    if (!before.fileName) return
+    const seq = docSeq
+    const read: DiskRead = before.pendingDisk
+      ? { snapshot: before.pendingDisk }
+      : await readDisk(before)
+    if (docSeq !== seq) return
     if (!read.snapshot) return
+    const state = get()
+    if (state.fileName !== before.fileName || state.diskBaseline !== before.diskBaseline) return
 
     const name = baseName(state.fileName)
     set({
@@ -415,7 +483,7 @@ export const useStore = create<AppState>((set, get) => ({
       diskMtime: read.snapshot.lastModified,
       pendingDisk: null,
     })
-    state.addRecentFile(name, read.snapshot.text, state.relPath ?? undefined)
+    state.addRecentFile(name, read.snapshot.text, activeRelPath(state))
     state.markRecentStale(name, false)
     // 换成磁盘版本，本地改动已被覆盖：提示内容和自动刷新时一致
     state.showNotice({ kind: 'updated', name })
@@ -439,16 +507,23 @@ export const useStore = create<AppState>((set, get) => ({
   },
 
   openRecentFile: async (file) => {
-    const state = get()
-    const same = isCurrentDocument(state, file)
+    const state0 = get()
+    const seq = bumpDocSeq() // 每次点最近文件都算一次新的打开请求，之前挂起的异步结果一律作废
+    const same = isCurrentDocument(state0, file)
     // 句柄只在「点的就是当前这份」时可信：别的文件没有句柄可用
+    const fileRelPath = file.relPath ?? (same ? state0.relPath : null)
     const source: DiskSource = {
-      fileHandle: same ? state.fileHandle : null,
-      rootHandle: state.rootHandle,
-      relPath: file.relPath ?? (same ? state.relPath : null),
+      fileHandle: same ? state0.fileHandle : null,
+      rootHandle: state0.rootHandle,
+      relPath: fileRelPath,
+      // 最近文件里的 relPath 沿用「相对当前授权根」的既有语义；当前文档自带的 relPath 看它自己的归属
+      relPathRoot: file.relPath ? state0.rootHandle : (same ? state0.relPathRoot : null),
     }
-    const canRead = !!source.fileHandle || !!(source.rootHandle && source.relPath)
+    const canRead = !!source.fileHandle || !!(source.rootHandle && source.relPath && source.relPathRoot === source.rootHandle)
     const read: DiskRead = canRead ? await readDisk(source) : { failure: 'nosource' }
+    // 读盘期间又点了别的文件 / 切了文档：以更新的那一次为准
+    if (docSeq !== seq) return
+    const state = get()
 
     if (!read.snapshot) {
       // 同一份文件、本地还有未保存改动：别拿缓存盖掉它，只报失效
