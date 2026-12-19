@@ -329,7 +329,11 @@ export const useStore = create<AppState>((set, get) => ({
   },
 
   openFolder: (handle) => {
-    bumpDocSeq()
+    const seq = bumpDocSeq()
+    const current = get()
+    const subjectName = current.fileName
+    const subjectBase = subjectName ? baseName(subjectName) : null
+    const subjectContent = current.content
     // 换授权根：当前文档的 relPath 是相对旧根认出来的，绝不按新根去读旧路径，降级为无路径来源
     set({
       rootHandle: handle,
@@ -340,6 +344,18 @@ export const useStore = create<AppState>((set, get) => ({
       relPathRoot: null,
     })
     void saveRootHandle(handle)
+    if (!subjectName || !subjectBase) return
+    // 新授权目录里恰好有当前这份文档（同名 + 内容一致且唯一）时自动认领，恢复按路径读盘
+    void findFileByContent(handle, subjectBase, subjectContent)
+      .then((relPath) => {
+        if (!relPath) return
+        const now = get()
+        if (docSeq !== seq || now.rootHandle !== handle || now.fileName !== subjectName || now.content !== subjectContent) return
+        set({ relPath, relPathRoot: handle, fileName: relPath })
+        get().addRecentFile(baseName(relPath), subjectContent, relPath)
+        void get().checkDiskChange(true)
+      })
+      .catch(() => { /* 认领失败就保持无路径来源 */ })
   },
 
   openFromFolder: (handle, relPath, content, mtime) => {
@@ -441,7 +457,10 @@ export const useStore = create<AppState>((set, get) => ({
       disk: read.snapshot.text,
     })
 
-    if (verdict === 'none') return
+    if (verdict === 'none') {
+      if (get().fileNotice?.kind === 'cached') set({ fileNotice: null })
+      return
+    }
 
     const name = baseName(state.fileName || '')
     if (verdict === 'conflict') {

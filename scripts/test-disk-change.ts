@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { compareDisk, isNoticeSuppressed, noticeKey } from '../src/lib/diskChange.ts'
+import { imagePathCandidates } from '../src/lib/localImage.ts'
 
 const OLD = '# 旧内容\n'
 const NEW = '# 新内容\n'
@@ -136,4 +137,46 @@ test('findFileByContent：多个同名且内容都一致 → 不认领（无法�
 test('findFileByContent：多个同名只有一份内容一致 → 返回那一份', async () => {
   const root = fakeTree({ 'a/README.md': '# 甲\n', 'b/README.md': '# 乙\n' })
   assert.equal(await findFileByContent(root, 'README.md', '# 乙\n'), 'b/README.md')
+})
+
+// —— imagePathCandidates：授权图片所在文件夹时的路径后缀回退 ——
+test('imagePathCandidates：无 relPath 时，相对路径先原样再逐级去掉前导目录', () => {
+  assert.deepEqual(imagePathCandidates('docs-文档/flowchart-全景流程图.svg', null), [
+    ['docs-文档', 'flowchart-全景流程图.svg'],
+    ['flowchart-全景流程图.svg'],
+  ])
+})
+
+test('imagePathCandidates：md 在子目录时先拼 md 目录，再列后缀候选', () => {
+  assert.deepEqual(imagePathCandidates('docs/a.png', 'team/README.md'), [
+    ['team', 'docs', 'a.png'],
+    ['docs', 'a.png'],
+    ['a.png'],
+  ])
+})
+
+test('imagePathCandidates：../ 先规范化，候选仍限制在授权根内', () => {
+  assert.deepEqual(imagePathCandidates('../docs/a.png', 'team/README.md'), [
+    ['docs', 'a.png'],
+    ['a.png'],
+  ])
+})
+
+test('imagePathCandidates：绝对路径相对授权根解析，也列后缀', () => {
+  assert.deepEqual(imagePathCandidates('/a/b/c.png', 'team/README.md'), [
+    ['a', 'b', 'c.png'],
+    ['b', 'c.png'],
+    ['c.png'],
+  ])
+})
+
+test('imagePathCandidates：URL 编码、query/hash 与空路径边界', () => {
+  assert.deepEqual(imagePathCandidates('docs/%E6%96%87%E6%A1%A3/a.png?v=1#x', null), [
+    ['docs', '文档', 'a.png'],
+    ['文档', 'a.png'],
+    ['a.png'],
+  ])
+  assert.deepEqual(imagePathCandidates('', null), [])
+  assert.deepEqual(imagePathCandidates('..', null), [])
+  assert.deepEqual(imagePathCandidates('./a.png', null), [['a.png']])
 })

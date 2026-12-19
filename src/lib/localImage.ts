@@ -55,6 +55,28 @@ function cacheKey(root: FileSystemDirectoryHandle, relPath: string | null, src: 
   return `${root.name}::${relPath || ''}::${src}`
 }
 
+/**
+ * 列出相对图片在授权根里的候选路径：主路径优先，主路径目录对不上时
+ * 依次去掉前导目录（授权的是图片所在文件夹时靠这个兜底）。
+ */
+export function imagePathCandidates(src: string, relPath: string | null): string[][] {
+  const cleaned = cleanSrc(src)
+  if (!cleaned) return []
+  const isAbsolute = cleaned.startsWith('/')
+  const rawSegments = cleaned.split(/[\\/]+/)
+  const primary = normalize(isAbsolute ? rawSegments : [...dirSegments(relPath), ...rawSegments])
+  const out: string[][] = []
+  const seen = new Set<string>()
+  for (let i = 0; i < primary.length; i++) {
+    const candidate = primary.slice(i)
+    const key = candidate.join('/')
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(candidate)
+  }
+  return out
+}
+
 async function readAsBlobUrl(
   root: FileSystemDirectoryHandle,
   segments: string[],
@@ -88,10 +110,9 @@ export async function resolveLocalImage(
 
   const cleaned = cleanSrc(src)
   const isAbsolute = cleaned.startsWith('/')
-  const rawSegments = cleaned.split(/[\\/]+/)
-  const segments = normalize(isAbsolute ? rawSegments : [...dirSegments(relPath), ...rawSegments])
-
-  if (segments.length === 0) {
+  const candidates = imagePathCandidates(src, relPath)
+  const segments = candidates[0]
+  if (!segments || segments.length === 0) {
     throw new ImageResolveError('invalid', `图片地址无效：${src}`)
   }
 
@@ -99,20 +120,21 @@ export async function resolveLocalImage(
   const cached = blobCache.get(key)
   if (cached) return cached
 
-  try {
-    const url = await readAsBlobUrl(root, segments)
-    blobCache.set(key, url)
-    return url
-  } catch (error) {
-    const name = (error as { name?: string } | null)?.name
-    if (name === 'NotFoundError' || name === 'TypeMismatchError') {
-      throw new ImageResolveError('not-found', `找不到图片：${segments.join('/')}`)
+  for (const candidate of candidates) {
+    try {
+      const url = await readAsBlobUrl(root, candidate)
+      blobCache.set(key, url)
+      return url
+    } catch (error) {
+      const name = (error as { name?: string } | null)?.name
+      if (name === 'NotFoundError' || name === 'TypeMismatchError') continue
+      if (name === 'NotAllowedError') {
+        throw new ImageResolveError('denied', '没有这个文件夹的读取权限')
+      }
+      throw new ImageResolveError('invalid', `图片读取失败：${src}`)
     }
-    if (name === 'NotAllowedError') {
-      throw new ImageResolveError('denied', '没有这个文件夹的读取权限')
-    }
-    throw new ImageResolveError('invalid', `图片读取失败：${src}`)
   }
+  throw new ImageResolveError('not-found', `找不到图片：${segments.join('/')}`)
 }
 
 export function clearImageCache() {
