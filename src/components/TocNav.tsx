@@ -12,7 +12,13 @@ export default function TocNav({ items }: TocNavProps) {
   if (!tocOpen || items.length === 0) return null
 
   const scrollToHeading = (id: string) => {
-    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    const heading = document.getElementById(id)
+    // 只滚预览容器：scrollIntoView 会把所有可滚动祖先（含 window）一起滚，
+    // 整页被滚出 h-screen 容器后底部会露出空白
+    const scroller = document.getElementById('preview-content')?.parentElement
+    if (!heading || !scroller) return
+    const top = heading.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop
+    scroller.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
   }
 
   return (

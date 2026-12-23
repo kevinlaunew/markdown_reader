@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "check": "tsc -b --noEmit",
     "test": "node --test scripts/test-disk-change.ts scripts/test-toc.ts",
-    "verify:disk": "node scripts/verify-disk-refresh.mjs"
+    "verify:disk": "node scripts/verify-disk-refresh.mjs",
+    "verify:toc": "node scripts/verify-toc-scroll.mjs"
   },
   "dependencies": {
     "@codemirror/lang-javascript": "^6.2.0",

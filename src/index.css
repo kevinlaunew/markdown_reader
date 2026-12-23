@@ -2,6 +2,16 @@
 @tailwind components;
 @tailwind utilities;
 
+/* 整页锁死：应用壳自己管各区域滚动，页面（window）永远不可滚。
+   不给底色兜底的话，任何越界元素被 scrollIntoView / 聚焦带动后都会露出默认白底。 */
+html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
+  background: #1e1e2e;
+}
+
 :root {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
   line-height: 1.5;
@@ -91,6 +101,9 @@
 
 /* 预览容器 */
 .preview-container {
+  /* 作为定位包含块：KaTeX 的 .katex-mathml 等 absolute 隐藏层留在预览滚动容器内被裁剪，
+     否则包含块落到初始包含块、按文档坐标把 html 撑高 */
+  position: relative;
   @apply px-8 py-6 max-w-none;
   font-family: "Noto Serif SC", "Source Serif 4", Georgia, serif;
   line-height: 1.8;
