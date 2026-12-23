@@ -1,4 +1,4 @@
-import { useMemo, useEffect, useRef } from 'react'
+import { useMemo, useEffect } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -7,12 +7,9 @@ import rehypeKatex from 'rehype-katex'
 import { useStore } from '@/store/useStore'
 import MermaidBlock from '@/components/MermaidBlock'
 import MarkdownImage from '@/components/MarkdownImage'
+import { collectToc, headingId, type PositionedNode, type TocItem } from '@/lib/toc'
 
-export interface TocItem {
-  id: string
-  level: number
-  text: string
-}
+export type { TocItem }
 
 interface PreviewProps {
   onTocUpdate?: (items: TocItem[]) => void
@@ -30,54 +27,28 @@ function extractText(children: React.ReactNode): string {
 
 export default function Preview({ onTocUpdate }: PreviewProps) {
   const content = useStore((s) => s.content)
-  const headingCounterRef = useRef(0)
-  const tocItemsRef = useRef<TocItem[]>([])
-  const prevContentRef = useRef('')
+
+  // 目录直接从原文解析（与渲染同一个 remark 解析器），标题锚点 id 由标题所在 offset 决定；
+  // 渲染端和这里各算一次、必然一致，不再靠「渲染时侧录 + effect 回传」那套时序。
+  const tocItems = useMemo(() => collectToc(content), [content])
 
   useEffect(() => {
-    if (content !== prevContentRef.current) {
-      prevContentRef.current = content
-      
-      const timer = setTimeout(() => {
-        if (tocItemsRef.current.length > 0 && onTocUpdate) {
-          onTocUpdate([...tocItemsRef.current])
-        }
-      }, 0)
-
-      return () => clearTimeout(timer)
-    }
-  }, [content, onTocUpdate])
-
-  useEffect(() => {
-    headingCounterRef.current = 0
-    tocItemsRef.current = []
-  }, [content])
+    onTocUpdate?.(tocItems)
+  }, [tocItems, onTocUpdate])
 
   const components = useMemo(() => ({
-    h1: ({ children, ...props }: React.HTMLAttributes<HTMLHeadingElement> & { node?: unknown }) => {
-      const id = `heading-${headingCounterRef.current++}`
-      const text = extractText(children)
-      tocItemsRef.current.push({ id, level: 1, text })
-      return <h1 id={id} {...props}>{children}</h1>
-    },
-    h2: ({ children, ...props }: React.HTMLAttributes<HTMLHeadingElement> & { node?: unknown }) => {
-      const id = `heading-${headingCounterRef.current++}`
-      const text = extractText(children)
-      tocItemsRef.current.push({ id, level: 2, text })
-      return <h2 id={id} {...props}>{children}</h2>
-    },
-    h3: ({ children, ...props }: React.HTMLAttributes<HTMLHeadingElement> & { node?: unknown }) => {
-      const id = `heading-${headingCounterRef.current++}`
-      const text = extractText(children)
-      tocItemsRef.current.push({ id, level: 3, text })
-      return <h3 id={id} {...props}>{children}</h3>
-    },
-    h4: ({ children, ...props }: React.HTMLAttributes<HTMLHeadingElement> & { node?: unknown }) => {
-      const id = `heading-${headingCounterRef.current++}`
-      const text = extractText(children)
-      tocItemsRef.current.push({ id, level: 4, text })
-      return <h4 id={id} {...props}>{children}</h4>
-    },
+    h1: ({ children, node, ...props }: React.HTMLAttributes<HTMLHeadingElement> & { node?: PositionedNode }) => (
+      <h1 id={headingId(node)} {...props}>{children}</h1>
+    ),
+    h2: ({ children, node, ...props }: React.HTMLAttributes<HTMLHeadingElement> & { node?: PositionedNode }) => (
+      <h2 id={headingId(node)} {...props}>{children}</h2>
+    ),
+    h3: ({ children, node, ...props }: React.HTMLAttributes<HTMLHeadingElement> & { node?: PositionedNode }) => (
+      <h3 id={headingId(node)} {...props}>{children}</h3>
+    ),
+    h4: ({ children, node, ...props }: React.HTMLAttributes<HTMLHeadingElement> & { node?: PositionedNode }) => (
+      <h4 id={headingId(node)} {...props}>{children}</h4>
+    ),
     table: ({ children, ...props }: React.HTMLAttributes<HTMLTableElement>) => (
       <div className="table-wrapper">
         <table {...props}>{children}</table>

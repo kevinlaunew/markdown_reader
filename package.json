@@ -9,7 +9,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "check": "tsc -b --noEmit",
-    "test": "node --test scripts/test-disk-change.ts",
+    "test": "node --test scripts/test-disk-change.ts scripts/test-toc.ts",
     "verify:disk": "node scripts/verify-disk-refresh.mjs"
   },
   "dependencies": {
@@ -29,7 +29,9 @@
     "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.0",
     "remark-math": "^6.0.0",
+    "remark-parse": "^11.0.0",
     "tailwind-merge": "^3.0.2",
+    "unified": "^11.0.5",
     "zustand": "^5.0.3"
   },
   "devDependencies": {
